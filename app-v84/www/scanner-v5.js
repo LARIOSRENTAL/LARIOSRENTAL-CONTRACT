@@ -175,7 +175,7 @@ async function webOCR(file,run){
  if(run!==scanRun)return null;
  progress('Leyendo permiso…');const first=await recognize('3'),parsedFirst=checkPermitDates(parseWebIdentity(first));let parsed=parsedFirst,text=first;
  if(run!==scanRun)return null;
- async function mergeReading(reading){if(!reading)return;const other=parseWebIdentity(reading);if(parsed.country==='CANADÁ'||other.country==='CANADÁ'){if(parsed.country!=='CANADÁ')parsed=other;else if(other.country==='CANADÁ')parsed={...other,...parsed}}else parsed={...other,...parsed};checkPermitDates(parsed);text=[text,reading].filter(Boolean).join('\\n\\n')}
+ async function mergeReading(reading){if(!reading)return;const other=parseWebIdentity(reading);let merged={...other,...parsed};if(parsed.country==='CANADÁ'||other.country==='CANADÁ'){if(parsed.country!=='CANADÁ')merged=other;else if(other.country==='CANADÁ')merged={...other,...parsed}}const licenceScore=value=>{const compact=String(value||'').replace(/[^A-Z0-9]/gi,'').toUpperCase();return (/^[A-Z]{1,6}\\d/.test(compact)?4:0)+(/^[A-Z]/.test(compact)?2:0)+Math.min(compact.length,20)/100};if(other.license&&licenceScore(other.license)>licenceScore(parsed.license))merged.license=other.license;parsed=merged;checkPermitDates(parsed);text=[text,reading].filter(Boolean).join('\\n\\n')}
  if(!completePermit(parsed)){progress('Comprobando otra segmentación…');await mergeReading(await recognize('11',canvases[0]))}
  if(run!==scanRun)return null;
  if(!completePermit(parsed)){for(let i=1;i<canvases.length&&!completePermit(parsed);i++){progress(i===1?'Mejorando contraste…':'Ampliando el permiso en la imagen…');for(const mode of ['6','11']){if(completePermit(parsed))break;await mergeReading(await recognize(mode,canvases[i]));if(run!==scanRun)return null}}}
