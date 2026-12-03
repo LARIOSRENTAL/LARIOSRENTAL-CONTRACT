@@ -111,8 +111,8 @@ async function permitCanvas(file){
  try{
   const scale=Math.min(1,2400/Math.max(image.width,image.height)),w=Math.max(1,Math.round(image.width*scale)),h=Math.max(1,Math.round(image.height*scale));
   const draw=(sx,sy,sw,sh,enhanced)=>{const factor=Math.min(1.3,2800/Math.max(sw,sh)),canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(sw*factor));canvas.height=Math.max(1,Math.round(sh*factor));const ctx=canvas.getContext('2d',{alpha:false});ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.imageSmoothingQuality='high';ctx.drawImage(image,sx,sy,sw,sh,0,0,canvas.width,canvas.height);if(enhanced){const pixels=ctx.getImageData(0,0,canvas.width,canvas.height),data=pixels.data;for(let i=0;i<data.length;i+=4){const gray=.299*data[i]+.587*data[i+1]+.114*data[i+2],v=Math.max(0,Math.min(255,(gray-124)*1.5+128));data[i]=data[i+1]=data[i+2]=v}ctx.putImageData(pixels,0,0)}return canvas};
-  const full=draw(0,0,image.width,image.height,false),enhancedFull=draw(0,0,image.width,image.height,true),crop=draw(Math.round(image.width*.06),Math.round(image.height*.12),Math.round(image.width*.88),Math.round(image.height*.78),true);
-  return[full,enhancedFull,crop];
+  const full=draw(0,0,image.width,image.height,false),enhancedFull=draw(0,0,image.width,image.height,true),crop=draw(Math.round(image.width*.06),Math.round(image.height*.12),Math.round(image.width*.88),Math.round(image.height*.78),true),expiryCrop=draw(Math.round(image.width*.42),Math.round(image.height*.48),Math.round(image.width*.58),Math.round(image.height*.40),true);
+  return[full,enhancedFull,crop,expiryCrop];
  }finally{image.close?.()}
 }
 function parseIdentityText(text,inferDates=true){
