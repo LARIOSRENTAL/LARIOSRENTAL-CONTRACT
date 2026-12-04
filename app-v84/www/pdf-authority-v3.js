@@ -101,6 +101,7 @@ p.drawRectangle({x:476,y:698,width:80,height:20,color:PDFLib.rgb(1,1,1)});fit(p,
 const fuelKind=String(val('fuel_type')||'').trim().toUpperCase();if(fuelKind.includes('GASOL'))p.drawText('X',{x:323,y:667,size:12,font:bold});if(fuelKind.includes('DIESEL'))p.drawText('X',{x:482,y:667,size:12,font:bold});
 if(!signature)throw new Error('Falta la firma del arrendatario.');
 try{const img=await doc.embedPng(signature);p.drawImage(img,{x:462,y:41,width:84,height:51})}catch(_){throw new Error('No se pudo incluir la firma en el PDF. Vuelve a firmar e inténtalo de nuevo.')}
+try{await window.LariosVehicleCornerPhotos?.appendToPdf(doc,font,bold,record,window.LariosCurrentContract,PDFLib)}catch(_){/* The vehicle photo annex is optional. */}
 const bytes=await doc.save();return{blob:new Blob([bytes],{type:'application/pdf'}),name:contractNo(record)+'.pdf'}
 }
 async function store(record,blob){const path=record.id+'/'+contractNo(record)+'.pdf';const r=await fetch(cfg.supabaseUrl+'/storage/v1/object/contracts/'+path,{method:'POST',headers:{apikey:cfg.supabasePublishableKey,Authorization:'Bearer '+token,'Content-Type':'application/pdf','x-upsert':'true'},body:blob});if(!r.ok)throw new Error('No se pudo guardar el PDF: '+await r.text());const linked=await rpcCall('app_set_contract_artifacts',{p_contract_id:record.id,p_pdf_path:path});if(!linked||linked.pdf_path!==path)throw new Error('El PDF se subió, pero Supabase no confirmó su vínculo a esta reserva. No se ha confirmado ni enviado el contrato.');return path}

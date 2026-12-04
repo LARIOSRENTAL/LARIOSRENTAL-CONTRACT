@@ -27,7 +27,7 @@ function loadFleetOnce(){
   if(fleetPromise)return fleetPromise;
   fleetPromise=(async()=>{
     try{
-      const rows=await api('vehicles?select=registration,make,model,fuel_type,color,status&status=neq.retired&status=neq.sold&order=registration');
+      const rows=await api('vehicles?select=id,registration,make,model,fuel_type,color,status&status=neq.retired&status=neq.sold&order=registration');
       fleet=Array.isArray(rows)?rows:[];
     }catch(e){
       console.warn('No se pudo precargar la flota',e);
