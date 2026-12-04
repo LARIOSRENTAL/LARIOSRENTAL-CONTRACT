@@ -330,34 +330,40 @@ function markAnnex(doc,id){
   const current=doc.getKeywords(),marker=annexMarker(id);
   if(!String(current||'').split(/\s+/).includes(marker))doc.setKeywords(current?[current,marker]:[marker]);
 }
-async function reuseIssuedAnnex(doc,id,path,PDF){
-  // Read only this contract's own standard stored artifact. Never load a URL
-  // from a record, a different contract path or the vehicle's current photos.
+async function readIssuedAnnex(id,path,PDF){
+  // Read only this contract's own standard stored artifact, before saving changes.
   const [folder,name,extra]=String(path||'').split('/');
-  if(!(pathPattern.test(id)&&folder===id&&/^LR-[0-9]+\.pdf$/.test(name||'')&&extra===undefined))return false;
+  const unavailable=()=>Error('No se pudo comprobar el anexo del PDF anterior. Se conserva el contrato emitido; vuelve a intentarlo.');
   const session=getToken();
-  if(!session)return false;
+  if(!(pathPattern.test(id)&&folder===id&&/^LR-[0-9]+\.pdf$/.test(name||'')&&extra===undefined&&session))throw unavailable();
   try{
     const original=await deadline(async signal=>{
       const response=await fetch(endpoint('object/authenticated/contracts/'+folder+'/'+name),{headers:headers(),signal,cache:'no-store'});
       const maxPdfBytes=6*1024*1024;
-      if(!response.ok||Number(response.headers.get('Content-Length')||0)>maxPdfBytes)return null;
+      if(!response.ok||Number(response.headers.get('Content-Length')||0)>maxPdfBytes)throw unavailable();
       const bytes=await response.arrayBuffer();
-      return bytes.byteLength<=maxPdfBytes?PDF.PDFDocument.load(bytes,{updateMetadata:false}):null;
+      if(bytes.byteLength>maxPdfBytes)throw unavailable();
+      return PDF.PDFDocument.load(bytes,{updateMetadata:false});
     },1700);
-    if(getToken()!==session||!original||original.getPageCount()<3||
-      !String(original.getKeywords()||'').split(/\s+/).includes(annexMarker(id)))return false;
-    const [page]=await doc.copyPages(original,[original.getPageCount()-1]);
-    markAnnex(doc,id);
-    doc.addPage(page);
-    return true;
-  }catch(_){return false}
+    if(getToken()!==session)throw unavailable();
+    const marked=String(original.getKeywords()||'').split(/\s+/).includes(annexMarker(id));
+    if(marked&&original.getPageCount()<3)throw unavailable();
+    return {path,id,original:marked?original:null};
+  }catch(_){throw unavailable()}
 }
-async function appendToPdf(doc,font,bold,record,before,PDF){
+async function appendToPdf(doc,font,bold,record,before,PDF,issued){
   if(!record?.id)return false;
   const previous=before?.id===record.id?before:null;
   const issuedPath=record.pdf_path||previous?.pdf_path;
-  if(issuedPath)return reuseIssuedAnnex(doc,record.id,issuedPath,PDF);
+  if(issuedPath){
+    if(issued&&(issued.id!==record.id||issued.path!==issuedPath))throw Error('El PDF emitido ha cambiado. Vuelve a abrir la reserva antes de regenerarlo.');
+    const checked=issued||await readIssuedAnnex(record.id,issuedPath,PDF);
+    if(!checked.original)return false;
+    const [page]=await doc.copyPages(checked.original,[checked.original.getPageCount()-1]);
+    markAnnex(doc,record.id);
+    doc.addPage(page);
+    return true;
+  }
   if((record.status&&record.status!=='draft')||(previous?.status&&previous.status!=='draft')||
     !isSingleVehicle(record.vehicle_group||record.category,record.vehicle_quantity||record.quantity))return false;
   const plate=record.vehicle_plate?.trim()||'';
@@ -407,6 +413,6 @@ async function appendToPdf(doc,font,bold,record,before,PDF){
     return false;
   }
 }
-window.LariosVehicleCornerPhotos={mount,appendToPdf,__test:{angles,findVehicle,isSingleVehicle,formatDate}};
+window.LariosVehicleCornerPhotos={mount,appendToPdf,readIssuedAnnex,__test:{angles,findVehicle,isSingleVehicle,formatDate}};
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',install,{once:true});else install();
 })();

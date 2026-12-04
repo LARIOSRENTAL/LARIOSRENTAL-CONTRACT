@@ -40,7 +40,7 @@ function mountFixture(initial={}){
     </form></section><div id="lrVehicleEditor"></div>`,{url:'https://synthetic.invalid/',runScripts:'outside-only',pretendToBeVisual:true});
   const w=dom.window,d=w.document,stats={list:0,download:0,uploads:0,urlRevokes:0,fetches:[]};
   const store=new Map(Object.entries(initial));
-  const failures={list:false,upload:false,download:new Set()};
+  const failures={list:false,upload:false,issuedTimeout:false,download:new Set()};
   const priorPdfs=new Map();
   const jpeg=()=>new Blob([fixture],{type:'image/jpeg'});
   w.Blob=Blob;
@@ -71,6 +71,7 @@ function mountFixture(initial={}){
       return {ok:true,json:async()=>rows};
     }
     if(url.pathname.startsWith('/storage/v1/object/authenticated/contracts/')){
+      if(failures.issuedTimeout)return new Promise(()=>{});
       const bytes=priorPdfs.get(url.pathname.split('/contracts/')[1]);
       return {ok:!!bytes,headers:{get:()=>bytes?.length||0},arrayBuffer:async()=>bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength)};
     }
@@ -101,7 +102,7 @@ async function pdfWith(api,record,prior){
   const verified=await PDF.PDFDocument.load(await doc.save());
   return {added,doc:verified};
 }
-async function checkGenerateButton(fixture,expectPhotos){
+async function checkGenerateButton(fixture,expectPhotos,issuedOptions){
   const {w,d,stats}=fixture, form=d.getElementById('reservationForm');
   const required={customer_name:'CLIENTE SINTÉTICO',customer_phone:'600000000',customer_document:'PRUEBA',
     driving_license:'PRUEBA',payment_method:'Efectivo',rental_price:'87',rental_days:'1',fuel_out:'3/8'};
@@ -119,13 +120,19 @@ async function checkGenerateButton(fixture,expectPhotos){
   signature.toDataURL=()=> 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=';
   form.append(signature);
   const buttons=d.createElement('div'),button=d.createElement('button');
-  buttons.className='finalActions';button.textContent='Generar contrato y enviar';button.type='button';
+  buttons.className='finalActions';button.textContent=issuedOptions?'Regenerar contrato y enviar':'Generar contrato y enviar';button.type='button';
   buttons.append(button);form.append(buttons);
   const saveStatuses=[],alerts=[];
   let uploaded,preview,clicked;
   w.alert=message=>alerts.push(message);
   w.PDFLib=PDF;
   w.fontkit=require('../app-v84/node_modules/@pdf-lib/fontkit');
+  const contractPath=contractId+'/LR-999999.pdf';
+  if(issuedOptions){
+    w.LariosCurrentContract={...testRecord,status:'confirmed',pdf_path:contractPath};
+    fixture.priorPdfs.set(contractPath,issuedOptions.bytes);
+    fixture.failures.issuedTimeout=issuedOptions.timeout;
+  }
   const offlineFetch=w.fetch;
   w.fetch=async (raw,opts={})=>{
     const url=new URL(raw);
@@ -134,7 +141,6 @@ async function checkGenerateButton(fixture,expectPhotos){
       const bytes=fs.readFileSync(require.resolve('../app-v84/www'+url.pathname));
       return {ok:true,arrayBuffer:async()=>bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength)};
     }
-    const contractPath=contractId+'/LR-999999.pdf';
     if(url.pathname.endsWith('/rpc/app_save_contract')){
       const status=JSON.parse(opts.body).p_payload.status;saveStatuses.push(status);
       return {ok:true,json:async()=>({...testRecord,status,contract_number:999999})};
@@ -152,13 +158,22 @@ async function checkGenerateButton(fixture,expectPhotos){
   w.eval(authoritySource);
   button.addEventListener('click',()=>{clicked=w.LariosReservations.save('confirmed')});
   button.click();await clicked;
+  if(issuedOptions?.timeout){
+    assert.equal(alerts.length,1);
+    assert.match(alerts[0],/Se conserva el contrato emitido/);
+    assert.deepEqual(saveStatuses,[],'unreadable original cannot change reservation status');
+    assert.equal(uploaded,undefined,'must not overwrite the issued PDF');
+    assert.equal(preview,undefined,'must not show an incomplete regeneration');
+    assert.equal(button.disabled,false,'regeneration can be retried');
+    return stats;
+  }
   assert.deepEqual(alerts,[]);
   assert.deepEqual(saveStatuses,['draft','confirmed']);
   assert.ok(preview,'the generated PDF is opened/downloaded');
   assert.equal(preview,uploaded,'download is the same PDF as the linked artifact');
   const doc=await PDF.PDFDocument.load(await preview.arrayBuffer());
   assert.equal(doc.getPageCount(),expectPhotos?3:2,'either the original two pages, or one photo page appended after them');
-  if(expectPhotos)assert.equal(photoCount(doc),4);
+  if(expectPhotos)assert.equal(photoCount(doc),issuedOptions?.count||4);
   return stats;
 }
 function photoCount(doc){
@@ -203,8 +218,7 @@ function photoCount(doc){
     assert.ok(store.has(id+'/front-left.jpg'));
     const partial=await pdfWith(api,testRecord);
     assert.equal(partial.added,true);assert.equal(partial.doc.getPageCount(),3);assert.equal(photoCount(partial.doc),1);
-    const untouched=await pdfWith(api,testRecord,{...testRecord,status:'confirmed',pdf_path:'existing-artifact'});
-    assert.equal(untouched.doc.getPageCount(),2,'issued contracts never borrow current vehicle photos');
+    await assert.rejects(pdfWith(api,testRecord,{...testRecord,status:'confirmed',pdf_path:'existing-artifact'}),/Se conserva el contrato emitido/);
 
     const second=mountFixture(Object.fromEntries(api.__test.angles.map(([key],i)=>[id+'/'+key+'.jpg',{date:dates[i]}])));
     try{
@@ -224,8 +238,7 @@ function photoCount(doc){
       assert.equal(photoCount(oldPhoto.doc),1,'never replace the one historic image with four newer images');
       assert.equal(oldPhoto.doc.getKeywords(),'larios-corner-photo-annex-v1:'+contractId);
       second.priorPdfs.delete(issuedPath);
-      const lostOriginal=await pdfWith(second.api,testRecord,{...testRecord,status:'confirmed',pdf_path:issuedPath});
-      assert.equal(lostOriginal.doc.getPageCount(),2,'unavailable historical PDF cannot borrow newer images');
+      await assert.rejects(pdfWith(second.api,testRecord,{...testRecord,status:'confirmed',pdf_path:issuedPath}),/Se conserva el contrato emitido/);
       const unmarked=await PDF.PDFDocument.create();unmarked.addPage();unmarked.addPage();unmarked.addPage();
       second.priorPdfs.set(issuedPath,await unmarked.save());
       const priorWithoutAnnex=await pdfWith(second.api,testRecord,{...testRecord,status:'confirmed',pdf_path:issuedPath});
@@ -248,7 +261,19 @@ function photoCount(doc){
         await checkGenerateButton(context,photos);
       }finally{context.dom.window.close()}
     }
-    console.log('PASS Editar reserva -> Generar contrato with four photos and unavailable photo service');
+    const prior=mountFixture({[id+'/front-left.jpg']:{date:dates[0]}});
+    let priorBytes;
+    try{priorBytes=await (await pdfWith(prior.api,testRecord)).doc.save()}
+    finally{prior.dom.window.close()}
+    for(const timeout of [false,true]){
+      const context=mountFixture({[id+'/rear-left.jpg']:{date:dates[1]}});
+      try{
+        await checkGenerateButton(context,true,{timeout,bytes:priorBytes,count:1});
+        const reads=context.stats.fetches.filter(([path])=>path.includes('/authenticated/contracts/'));
+        assert.equal(reads.length,1,'reads historical snapshot once');
+      }finally{context.dom.window.close()}
+    }
+    console.log('PASS Generar contrato with 0/4 photos; Regenerar retains historical annex and does not write on timeout');
   }else{
     console.log('SKIP full button fixture: npm ci --prefix app-v84 installs fontkit');
   }
