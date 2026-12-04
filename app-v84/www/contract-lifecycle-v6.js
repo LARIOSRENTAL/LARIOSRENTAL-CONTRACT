@@ -111,13 +111,13 @@ function decorateAgenda(){
 }
 async function refreshAgenda(){if(typeof changeAgendaDate==='function')await changeAgendaDate();setTimeout(decorateAgenda,120);void refreshAgendaData().catch(e=>console.warn('Actualización de agenda',e))}
 const returningIds=new Set();
-async function markReturned(id,depositConfirmed,fuelCharge=null){
+async function markReturned(id,depositConfirmed,fuelCharge=null,paymentConfirmed=false){
  if(returningIds.has(id))return;
  returningIds.add(id);
  const buttons=[...document.querySelectorAll('.agendaItem.rich button')].filter(b=>(b.getAttribute('onclick')||'').includes(id)&&/recogid|devolver/i.test(b.textContent||''));
  buttons.forEach(b=>{b.disabled=true;b.dataset.lrPendingReturn='1';b.textContent='Guardando...'});
  try{
-  await rpc('app_mark_contract_returned_with_fuel',{p_contract_id:id,p_deposit_confirmed:!!depositConfirmed,p_fuel_charge:fuelCharge});
+  await rpc('app_mark_contract_returned_with_fuel',{p_contract_id:id,p_deposit_confirmed:!!depositConfirmed,p_fuel_charge:fuelCharge,p_payment_confirmed:!!paymentConfirmed});
   closePage();
   // The server has now confirmed the return. Update button state immediately.
   buttons.forEach(b=>{b.textContent='Vehículo recogido';b.dataset.lrPendingReturn='';b.disabled=true});
