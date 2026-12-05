@@ -2,6 +2,8 @@
 'use strict';
 let fleetPromise=null;
 let fleet=[];
+let fleetBusy=false,fleetLoadedAt=0;
+const FLEET_MAX_AGE_MS=30000;
 let guardTimer=null;
 const $=id=>document.getElementById(id);
 const norm=v=>String(v||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
@@ -23,24 +25,25 @@ function purgeSuggestions(){
   }
 }
 
-function loadFleetOnce(){
-  if(fleetPromise)return fleetPromise;
+function loadFleetOnce(force=false){
+  if(fleetPromise&&(fleetBusy||(!force&&fleetLoadedAt&&Date.now()-fleetLoadedAt<FLEET_MAX_AGE_MS)))return fleetPromise;
+  fleetBusy=true;
   fleetPromise=(async()=>{
     try{
-      const rows=await api('vehicles?select=id,registration,make,model,fuel_type,color,status&status=neq.retired&status=neq.sold&order=registration');
-      fleet=Array.isArray(rows)?rows:[];
+      const rows=await api('vehicles?select=id,registration,make,model,fuel_type,color,status&status=not.in.(retired,sold)&order=registration');
+      fleet=Array.isArray(rows)?rows.filter(v=>!['retired','sold'].includes(String(v?.status||'').toLowerCase())):[];
+      fleetLoadedAt=Date.now();
     }catch(e){
       console.warn('No se pudo precargar la flota',e);
-      fleet=[];
+      fleet=[];fleetLoadedAt=0;
     }
     return fleet;
-  })();
+  })().finally(()=>{fleetBusy=false;});
   return fleetPromise;
 }
 
-function refreshFleet(){
-  fleetPromise=null;
-  return loadFleetOnce().then(rows=>{applyMatch();return rows;});
+function refreshFleet({applyMatch:shouldMatch=true}={}){
+  return loadFleetOnce(true).then(rows=>{if(shouldMatch)applyMatch();return rows;});
 }
 
 function setValue(id,value){
