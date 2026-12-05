@@ -5,7 +5,7 @@
 if(window.LariosVehicleManager||document.getElementById('lrVehiclePanel'))return;
 const $=id=>document.getElementById(id);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let vehicles=[],archivedVehicles=[],contracts=[],installed=false,editing=null,loadFlight=null,archiveFlight=null,occupancyAvailable=false,previousOverflow='',archiveMode=false;
+let vehicles=[],archivedVehicles=[],contracts=[],installed=false,editing=null,loadFlight=null,archiveFlight=null,occupancyAvailable=false,previousOverflow='',archiveMode=false,savingVehicle=false;
 let statusFilter='',typeFilter='',ownerFilter='',archiveSearch='';
 let occupancy={rented:new Set(),unassigned:{bike:0,ebike:0}};
 
@@ -14,7 +14,7 @@ async function request(path,opt={}){
   if(typeof api==='function')return api(path,opt);
   const r=await fetch(cfg.supabaseUrl+'/rest/v1/'+path,{...opt,headers:{...headers(),...(opt.headers||{})}});
   if(!r.ok)throw new Error(await r.text());
-  return r.status===204?null:r.json();
+  return r.status===204||(r.status===201&&opt.headers?.Prefer==='return=minimal')?null:r.json();
 }
 const admin=()=>!!window.LariosAccess?.isAdmin?.();
 const plate=v=>String(v||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
@@ -327,17 +327,31 @@ function cancelEdit(){editing=null;const e=$('lrVehicleEditor');if(e)e.innerHTML
 function bindForm(){$('lrVehicleForm')?.addEventListener('submit',save);}
 
 async function save(e){
-  e.preventDefault();if(!admin())return;
+  e.preventDefault();if(!admin()||savingVehicle)return;
   const id=$('lrVmId').value;
   const mm=normalizeMakeModel($('lrVmMake').value,$('lrVmModel').value);
   const p={registration:plate($('lrVmPlate').value),make:mm.make,model:mm.model,fuel_type:$('lrVmFuel').value.trim().toUpperCase()||null,
     ownership_type:$('lrVmOwner').value==='third_party'?'third_party':'owned'};
   if(!p.registration||!p.make||!p.model)return alert('Completa matrícula, marca y modelo.');
+  const submit=e.currentTarget?.querySelector('button[type="submit"]');
+  savingVehicle=true;if(submit)submit.disabled=true;
+  const done=id?'Vehículo actualizado.':'Vehículo añadido.';
   try{
-    if(id)await request('vehicles?id=eq.'+encodeURIComponent(id),{method:'PATCH',headers:{Prefer:'return=minimal'},body:JSON.stringify({...p,updated_at:new Date().toISOString()})});
-    else await request('vehicles',{method:'POST',headers:{Prefer:'return=minimal'},body:JSON.stringify(p)});
-    cancelEdit();await load();refreshSelectors();alert(id?'Vehículo actualizado.':'Vehículo añadido.');
-  }catch(err){alert(/duplicate|unique|23505/i.test(err.message)?'Ya existe un vehículo con esa matrícula. Si es de terceros, búscalo también en «Terceros archivados».':'No se pudo guardar el vehículo. '+err.message);}
+    try{
+      if(id)await request('vehicles?id=eq.'+encodeURIComponent(id),{method:'PATCH',headers:{Prefer:'return=minimal'},body:JSON.stringify({...p,updated_at:new Date().toISOString()})});
+      else await request('vehicles',{method:'POST',headers:{Prefer:'return=minimal'},body:JSON.stringify(p)});
+    }catch(err){
+      const reason=String(err?.message||err||'');
+      alert(/duplicate|unique|23505/i.test(reason)
+        ?'Ya existe un vehículo con esa matrícula. Si es de terceros, búscalo también en «Terceros archivados».'
+        :'No se pudo confirmar el guardado. Comprueba la matrícula en el listado antes de volver a intentarlo. '+reason);
+      return;
+    }
+    cancelEdit();
+    try{await load();refreshSelectors();}
+    catch(_){alert(done+' No se pudo refrescar el listado. Pulsa «Actualizar».');return;}
+    alert(done);
+  }finally{savingVehicle=false;if(submit)submit.disabled=false;}
 }
 function refreshSelectors(){
   window.dispatchEvent(new Event('larios:vehicle-fleet-changed'));
