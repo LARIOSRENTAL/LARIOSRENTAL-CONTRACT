@@ -1,7 +1,7 @@
 (function(){
 'use strict';
 let contracts=[],loading=false,lastLoad=0;
-let pdfjsPromise=null,activePreview=null;
+let pdfjsPromise=null,printPdfLib=null,activePreview=null;
 const headers=()=>({apikey:cfg.supabasePublishableKey,Authorization:'Bearer '+token,'Content-Type':'application/json'});
 const nativeAndroid=()=>!!window.LariosAndroidPrint||(
   !!window.Capacitor?.isNativePlatform?.()&&String(window.Capacitor?.getPlatform?.()||'').toLowerCase()==='android'
@@ -54,16 +54,47 @@ async function showPdfPreview(meta,blob){
   return root;
 }
 async function showNativePreview(c,blob){return showPdfPreview({title:'Contrato '+String(c?.contract_number||'')},blob)}
+function loadPrintPdfLib(){
+  if(window.PDFLib?.PDFDocument)return Promise.resolve(window.PDFLib);
+  if(!printPdfLib)printPdfLib=new Promise((resolve,reject)=>{
+    const script=document.createElement('script');
+    const fail=()=>reject(Error('No se pudo preparar la copia sin fotografías. No se imprimió el contrato.'));
+    const timer=setTimeout(()=>{script.remove();fail()},5000);
+    script.onload=()=>{clearTimeout(timer);if(window.PDFLib?.PDFDocument)resolve(window.PDFLib);else fail()};
+    script.onerror=()=>{clearTimeout(timer);script.remove();fail()};
+    script.src=new URL('vendor/pdf-lib.min.js',document.baseURI).href;
+    document.head.appendChild(script);
+  }).catch(error=>{printPdfLib=null;throw error});
+  return printPdfLib;
+}
+async function printPdfBlob(c){
+  const canonical=await pdfBlob(c);
+  const {PDFDocument}=await loadPrintPdfLib();
+  const original=await PDFDocument.load(await canonical.arrayBuffer(),{updateMetadata:false});
+  // Match the exact marker emitted by vehicle-corner-photos-v1.js.
+  // Never guess that the last page of an older PDF is a photograph.
+  const prefix='larios-corner-photo-annex-v1:';
+  const markers=String(original.getKeywords()||'').split(/\s+/).filter(word=>word.startsWith(prefix));
+  if(!markers.length)return canonical;
+  if(markers.length!==1||markers[0]!==prefix+c.id||original.getPageCount()<3)
+    throw Error('No se pudo verificar el anexo fotográfico. No se imprimió el contrato.');
+  const copy=await PDFDocument.create();
+  const indices=original.getPageIndices().slice(0,-1);
+  // Copy only printable pages into a fresh PDF; the photo streams are not
+  // included, nor is the canonical file changed or uploaded again.
+  for(const page of await copy.copyPages(original,indices))copy.addPage(page);
+  return new Blob([await copy.save()],{type:'application/pdf'});
+}
 async function printContract(id){
   if(nativeAndroid()){
-    try{const c=await record(id),blob=await pdfBlob(c);await showNativePreview(c,blob)}
+    try{const c=await record(id),blob=await printPdfBlob(c);await showNativePreview(c,blob)}
     catch(e){closePreview();alert('No se pudo abrir la previsualización: '+(e.message||String(e)))}
     return;
   }
   const popup=window.open('about:blank','_blank');
   if(popup){try{popup.document.write('<!doctype html><title>Preparando contrato...</title><body style="font-family:Arial;padding:24px">Preparando contrato para imprimir...</body>');popup.document.close()}catch(_){}}
   try{
-    const c=await record(id),blob=await pdfBlob(c),objectUrl=URL.createObjectURL(blob);
+    const c=await record(id),blob=await printPdfBlob(c),objectUrl=URL.createObjectURL(blob);
     if(popup){
       popup.location.replace(objectUrl);
       setTimeout(()=>{try{popup.focus();popup.print()}catch(_){}},1400);
