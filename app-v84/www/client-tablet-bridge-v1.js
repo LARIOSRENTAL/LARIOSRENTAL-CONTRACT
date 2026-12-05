@@ -1,6 +1,23 @@
 (function(){'use strict';
 var currentJob=null,pollTimer=null,devices=[],activeContractId=null,sentSnapshot=null,latestClientResponse={},liveViewOpen=false,jobCompleted=false;
+var officeMerge=null,completionMessage='';
+var editFields=['customer_phone','customer_email','customer_address','customer_address_line','customer_address_city_postal','full_insurance','insurance_total','franchise','contract_total','service_email_notice_acknowledged'];
+var priceFields=['full_insurance','insurance_total','franchise','contract_total','rental_price','rental_days','vehicle_group','vehicle_quantity','tariff94','young_driver','young_driver_amount','discount_percent','customer_birth_date','pickup_date','pickup_time','return_date','return_time','return_location','additional_name','additional_birth_date','additional_driving_license','additional_license_issued_by','additional_license_issue','additional_license_expiry'];
+var agreementFields=priceFields.concat(['customer_name','customer_document','customer_nationality','driving_license','license_issued_by','license_issue','license_expiry','additional_document','additional_nationality','assigned_vehicle_group','vehicle_plate','vehicle_model','vehicle_color','pickup_location']);
 function $(id){return document.getElementById(id)}
+function controlValue(e){return !e?undefined:e.type==='checkbox'||e.type==='radio'?e.checked:e.value}
+function officeControls(){return [...new Set(editFields.concat(agreementFields))].map($).filter(Boolean).concat(Array.from(document.querySelectorAll('#reservationForm .extrasTable input, #reservationForm [id^="v2_"], #reservationForm [id^="fx_"]')).filter(function(e){return /^(INPUT|SELECT)$/.test(e.tagName)}));}
+function snapshotOffice(id){
+  var fields=new Map();
+  officeControls().forEach(function(e){fields.set(e.id||e,controlValue(e))});
+  return{fields:fields,dirty:new Set(),contractId:id,form:$('reservationForm')};
+}
+function trackOfficeEdit(e){
+  var field=e.target,key=field?.id||field;
+  if(officeMerge&&!jobCompleted&&String(window.LariosCurrentContractId||'')===String(officeMerge.contractId)&&officeMerge.fields.has(key))officeMerge.dirty.add(key);
+}
+document.addEventListener('input',trackOfficeEdit,true);
+document.addEventListener('change',trackOfficeEdit,true);
 function val(id){return String($(id)?.value||'').trim()}
 function num(id){return Number(String($(id)?.value||'0').replace(',','.'))||0}
 function checked(id){return!!$(id)?.checked}
@@ -19,18 +36,19 @@ function extrasText(){var parts=[];document.querySelectorAll('.extrasTable input
 function groupCode(){return val('vehicle_group').toUpperCase().replace(/^GRUPO\s+/,'').replace(/[_ ]/g,'-')}
 function categoryKey(){var g=groupCode();if(g==='50CC')return'50cc';if(g==='125CC')return'125cc';return g==='BICICLETA'||g==='E-BIKE'?g:(g?'Grupo '+g:'')}
 async function insuranceQuote(){
+  var key=categoryKey().toUpperCase(),days=Math.max(1,Number(val('rental_days')||1)||1);
+  var fallback={quote:num('insurance_total'),franchise:num('franchise')};
   try{
     var r=await fetch(cfg.supabaseUrl+'/rest/v1/pricing?select=category,insurance_first_day,insurance_extra_day,franchise&active=eq.true',{headers:{apikey:cfg.supabasePublishableKey,Authorization:'Bearer '+token}});
-    if(!r.ok)return{quote:num('insurance_total'),franchise:num('franchise')};
-    var rows=await r.json(),key=categoryKey().toUpperCase(),row=rows.find(function(x){return String(x.category||'').toUpperCase()===key});
-    if(!row)return{quote:num('insurance_total'),franchise:num('franchise')};
-    var days=Math.max(1,Number(val('rental_days')||1)||1);
+    if(!r.ok)return fallback;
+    var rows=await r.json(),row=rows.find(function(x){return String(x.category||'').toUpperCase()===key});
+    if(!row)return fallback;
     return{quote:Number(row.insurance_first_day||0)+Math.max(0,days-1)*Number(row.insurance_extra_day||0),franchise:Number(row.franchise||0)};
-  }catch(e){return{quote:num('insurance_total'),franchise:num('franchise')}}
+  }catch(e){return fallback}
 }
 async function snapshot(){
-  var p=await insuranceQuote();
-  return{
+  var parts=window.LariosAddress?.payload?.()||{};
+  var values={
     contract_id:window.LariosCurrentContractId||'',
     contract_number:document.querySelector('#reservationTitle')?.textContent?.match(/\d{4,}/)?.[0]||'',
     customer_name:val('customer_name'),
@@ -38,7 +56,7 @@ async function snapshot(){
     customer_birth_date:val('customer_birth_date'),
     customer_phone:val('customer_phone'),
     customer_email:val('customer_email'),
-    customer_address:val('customer_address'),...(window.LariosAddress?.payload?.()||{}),
+    customer_address:val('customer_address'),...parts,
     driving_license:val('driving_license'),
     license_issued_by:val('license_issued_by'),
     license_issue:val('license_issue'),
@@ -57,12 +75,12 @@ async function snapshot(){
     full_insurance:checked('full_insurance'),
     service_email_notice_acknowledged:checked('service_email_notice_acknowledged'),
     insurance_total:num('insurance_total'),
-    full_insurance_quote:p.quote,
-    franchise:p.franchise,
     total:num('contract_total'),
     extras:extrasText(),
     conditions_url:'https://www.lariosrental.com/condiciones-generales/'
   };
+  var p=await insuranceQuote();
+  return Object.assign(values,{full_insurance_quote:p.quote,franchise:p.franchise});
 }
 function modal(){var m=$('lrTabletModal');if(m)return m;m=document.createElement('div');m.id='lrTabletModal';m.innerHTML='<div class="lrTabletShade"></div><div class="lrTabletBox"><button class="lrTabletX" type="button">×</button><h2>Tablets de oficina</h2><div id="lrTabletBody"></div></div>';document.body.appendChild(m);m.querySelector('.lrTabletX').onclick=closeModal;m.querySelector('.lrTabletShade').onclick=closeModal;return m}
 function closeModal(){var m=$('lrTabletModal');if(m)m.classList.remove('show')}
@@ -73,7 +91,7 @@ function addressText(r){var p=r&&r.customer_address_parts||{},street=[p.street||
 function liveRow(label,value){return '<div class="lrTabletLiveRow"><span>'+esc(label)+'</span><b>'+esc(value||'—')+'</b></div>'}
 function liveMarkup(r){r=r||{};var insurance=typeof r.full_insurance==='boolean'?(r.full_insurance?'Seguro completo':'Seguro estándar'):'Aún sin elegir';var terms=r.accepted_terms?'Aceptadas':'Pendiente';var signature=r.has_signature?'Firma iniciada':'Pendiente';return '<div id="lrTabletLiveContent">'+liveRow('Teléfono',r.customer_phone)+liveRow('Email',r.customer_email)+liveRow('Domicilio',addressText(r))+liveRow('Seguro mostrado',insurance)+liveRow('Total mostrado',r.total==null?'':money(r.total))+liveRow('Condiciones',terms)+liveRow('Firma',signature)+'<div class="lrTabletLiveFoot">Actualizado en directo · la pantalla se refresca automáticamente</div></div>'}
 function refreshLiveView(r){if(r)latestClientResponse=r;var slot=$('lrTabletLiveContent');if(slot)slot.outerHTML=liveMarkup(latestClientResponse)}
-function showLiveView(){if(!activeContractId||!currentJob)return alert('Primero envía la reserva a una tablet.');liveViewOpen=true;setBody('<div class="lrTabletLiveTitle">Datos que está completando el cliente</div><div id="lrTabletLiveState" class="lrTabletState">'+(jobCompleted?'✓ Datos recibidos':'Esperando actividad de la tablet…')+'</div>'+liveMarkup(latestClientResponse));}
+function showLiveView(){if(!activeContractId||!currentJob)return alert('Primero envía la reserva a una tablet.');liveViewOpen=true;setBody('<div class="lrTabletLiveTitle">Datos que está completando el cliente</div><div id="lrTabletLiveState" class="lrTabletState">'+(jobCompleted?esc(completionMessage||'✓ Datos recibidos'):'Esperando actividad de la tablet…')+'</div>'+liveMarkup(latestClientResponse));}
 async function showTabletPicker(){
   try{
     setBody('<div class="lrTabletState">Buscando tablets…</div>');
@@ -96,9 +114,16 @@ async function sendToTablet(deviceId){
   if(!id)return alert('Abre primero una reserva.');
   try{
     setBody('<div class="lrTabletState">Enviando contrato…</div>');
-    var snap=await snapshot();
-    currentJob=await rpc('app_tablet_assign',{p_device_id:deviceId,p_contract_id:id,p_payload:snap});
-    activeContractId=id;sentSnapshot=snap;latestClientResponse={customer_phone:snap.customer_phone,customer_email:snap.customer_email,customer_address:snap.customer_address,customer_address_parts:snap.customer_address_parts,full_insurance:snap.full_insurance,insurance_total:snap.insurance_total,franchise:snap.franchise,total:snap.total};jobCompleted=false;liveViewOpen=false;
+    // Both snapshots are taken before the pricing request yields. Keystrokes
+    // entered while the tablet assignment is in flight belong to the office.
+    var pending=snapshot();
+    officeMerge=snapshotOffice(id);jobCompleted=false;
+    var merge=officeMerge,snap=await pending;
+    if(merge!==officeMerge||String(window.LariosCurrentContractId||'')!==String(id))return;
+    var job=await rpc('app_tablet_assign',{p_device_id:deviceId,p_contract_id:id,p_payload:snap});
+    if(merge!==officeMerge)return;
+    merge.job=job;currentJob=job;
+    activeContractId=id;sentSnapshot=snap;latestClientResponse={customer_phone:snap.customer_phone,customer_email:snap.customer_email,customer_address:snap.customer_address,customer_address_parts:snap.customer_address_parts,full_insurance:snap.full_insurance,insurance_total:snap.insurance_total,franchise:snap.franchise,total:snap.total};jobCompleted=false;completionMessage='';liveViewOpen=false;
     ensureViewButton();
     var device=devices.find(function(x){return x.id===deviceId})||{};
     setBody('<div class="lrTabletState lrTabletDone">✓ Enviado a '+esc(device.label||('Tablet '+(device.pair_code||'')))+'</div><div id="lrTabletLive" class="lrTabletState">Cliente completando datos…</div><button type="button" class="lrTabletLiveButton" onclick="LariosClientTablet.viewLive()">Ver lo que rellena el cliente</button>');
@@ -108,9 +133,11 @@ async function sendToTablet(deviceId){
   }catch(e){setBody('<div class="lrTabletError">'+esc(e.message)+'</div>')}
 }
 async function checkStatus(){
-  if(!currentJob)return;
+  var job=currentJob,id=activeContractId,merge=officeMerge;
+  if(!job||merge?.job!==job||jobCompleted)return;
   try{
-    var d=await rpc('app_tablet_job',{p_job_id:currentJob});
+    var d=await rpc('app_tablet_job',{p_job_id:job});
+    if(job!==currentJob||merge!==officeMerge||jobCompleted)return;
     var s=Array.isArray(d)?d[0]:d;
     if(!s)return;
     var live=$('lrTabletLive');
@@ -121,52 +148,80 @@ async function checkStatus(){
     }
     if(s.status==='completed'){
       if(pollTimer){clearInterval(pollTimer);pollTimer=null}
-      latestClientResponse=Object.assign({},latestClientResponse,s.response||{},{has_signature:!!(s.response&&s.response.signature_data_url)});jobCompleted=true;refreshLiveView(latestClientResponse);
-      if(currentEditorMatches())applyResponse(s.response||{});
-      else document.dispatchEvent(new CustomEvent('larios:client-tablet-completed',{detail:Object.assign({contract_id:activeContractId},s.response||{})}));
-      try{await rpc('app_tablet_ack',{p_job_id:currentJob})}catch(e){}
-      if(live){live.className='lrTabletState lrTabletDone';live.textContent='✓ Datos y firma recibidos en el contrato'}
-      var state=$('lrTabletLiveState');if(state)state.textContent='✓ Datos recibidos. La reserva sigue abierta en la oficina.';
+      latestClientResponse=Object.assign({},latestClientResponse,s.response||{},{has_signature:!!(s.response&&s.response.signature_data_url)});jobCompleted=true;
+      var inEditor=currentEditorMatches()&&merge.form===$('reservationForm');
+      var result=inEditor?applyResponse(s.response||{},merge):{};
+      if(result.agreementChanged)latestClientResponse=Object.assign({},latestClientResponse,{accepted_terms:false,has_signature:false,signature_data_url:''});
+      refreshLiveView(latestClientResponse);
+      completionMessage=result.agreementChanged?'La reserva cambió en la oficina. Vuelve a enviarla a la tablet para firmar.':result.conflict?'✓ Datos recibidos. Se han respetado los cambios de la oficina.':inEditor?'✓ Datos y firma recibidos en el contrato':'✓ Datos recibidos en la reserva enviada.';
+      document.dispatchEvent(new CustomEvent('larios:client-tablet-completed',{detail:{contract_id:id}}));
+      try{await rpc('app_tablet_ack',{p_job_id:job})}catch(e){}
+      if(merge!==officeMerge)return;
+      if(live){live.className='lrTabletState '+(result.agreementChanged?'lrTabletError':'lrTabletDone');live.textContent=completionMessage}
+      var state=$('lrTabletLiveState');if(state)state.textContent=completionMessage;
     }
   }catch(e){console.warn('Tablet status',e)}
 }
-function setField(id,value){var e=$(id);if(!e||value==null)return;e.value=value;e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}))}
-function drawSignature(dataUrl){
-  var c=$('signatureCanvas')||$('signature_canvas')||document.querySelector('canvas[data-signature], .signature canvas');
+function setField(id,value){var e=$(id);if(!e||value==null||controlValue(e)===(e.type==='checkbox'?value:String(value)))return;if(e.type==='checkbox')e.checked=value;else e.value=value;e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}))}
+function signatureCanvas(){return $('signatureCanvas')||$('signature_canvas')||document.querySelector('canvas[data-signature], .signature canvas')}
+function trackOfficeSignature(e){if(officeMerge&&String(window.LariosCurrentContractId||'')===String(officeMerge.contractId)&&e.target===signatureCanvas())officeMerge.dirty.add('signature')}
+document.addEventListener('pointerdown',trackOfficeSignature,true);
+document.addEventListener('touchstart',trackOfficeSignature,true);
+function drawSignature(dataUrl,merge){
+  var c=signatureCanvas();
   if(!c||!dataUrl)return false;
   var img=new Image();
-  img.onload=function(){var x=c.getContext('2d');x.clearRect(0,0,c.width,c.height);var scale=Math.min(c.width/img.width,c.height/img.height),w=img.width*scale,h=img.height*scale;x.drawImage(img,(c.width-w)/2,(c.height-h)/2,w,h);c.dataset.clientSignature='1'};
+  img.onload=function(){if(officeMerge!==merge||!currentEditorMatches()||merge.form!==$('reservationForm')||merge.dirty.has('signature')||c!==signatureCanvas())return;var x=c.getContext('2d');if(!x)return;x.clearRect(0,0,c.width,c.height);var scale=Math.min(c.width/img.width,c.height/img.height),w=img.width*scale,h=img.height*scale;x.drawImage(img,(c.width-w)/2,(c.height-h)/2,w,h);c.dataset.clientSignature='1'};
   img.src=dataUrl;return true;
 }
-function sameValue(id,value){var e=$(id);return !!e&&String(e.value||'').trim()===String(value==null?'':value).trim()}
-function applyResponse(r){
-  var base=sentSnapshot||{};
-  if(sameValue('customer_phone',base.customer_phone))setField('customer_phone',r.customer_phone);
-  if(sameValue('customer_email',base.customer_email))setField('customer_email',r.customer_email);
-  var addressUntouched=sameValue('customer_address',base.customer_address);
-  if(addressUntouched)setField('customer_address',r.customer_address);
-  if(addressUntouched&&r.customer_address_parts&&window.LariosAddress?.setParts)window.LariosAddress.setParts(r.customer_address_parts);
-  if(typeof r.full_insurance!=='undefined'){
-    var fi=$('full_insurance');
-    if(fi&&fi.checked===!!base.full_insurance){fi.checked=!!r.full_insurance;fi.dispatchEvent(new Event('change',{bubbles:true}));}
+function applyResponse(r,merge){
+  var base=sentSnapshot||{},conflict=false;
+  function untouched(key){var field=typeof key==='string'?$(key):key;return !merge.dirty.has(key)&&merge.fields.get(key)===controlValue(field)}
+  function incoming(id,value){if(untouched(id))setField(id,value);else if(controlValue($(id))!==value)conflict=true}
+  var addressIds=['customer_address','customer_address_line','customer_address_city_postal'];
+  // Compare before merging: selecting coverage on the tablet alone does not
+  // make the agreement stale; changing its underlying terms in the office does.
+  var currentKeys=officeControls().map(function(e){return e.id||e});
+  var agreementChanged=[...new Set([...merge.fields.keys(),...currentKeys])].some(function(key){
+    return (agreementFields.includes(key)||!editFields.includes(key))&&!untouched(key);
+  });
+  ['customer_phone','customer_email'].forEach(function(id){
+    if(typeof r[id]==='string'&&r[id].trim()!==base[id])incoming(id,r[id]);
+  });
+  var parts=r.customer_address_parts,addressKeys=['street','number','city','postal_code','street_number','city_postal'];
+  var hasParts=parts&&typeof parts==='object'&&addressKeys.some(function(k){return typeof parts[k]==='string'});
+  var changedAddress=hasParts?addressKeys.some(function(k){return typeof parts[k]==='string'&&parts[k].trim()!==String(base.customer_address_parts?.[k]||'').trim()}):typeof r.customer_address==='string'&&r.customer_address.trim()!==base.customer_address;
+  if(changedAddress){
+    // Keep an office-edited address together; don't combine a street and city from competing versions.
+    if(addressIds.every(untouched)){
+      if(hasParts&&window.LariosAddress?.setParts)window.LariosAddress.setParts(parts);
+      else setField('customer_address',r.customer_address);
+    }else conflict=true;
   }
-  if(typeof r.insurance_total!=='undefined'&&num('insurance_total')===Number(base.insurance_total||0))setField('insurance_total',r.insurance_total);
-  if(typeof r.franchise!=='undefined'&&num('franchise')===Number(base.franchise||0))setField('franchise',r.franchise);
-  if(typeof r.total!=='undefined'&&num('contract_total')===Number(base.total||0))setField('contract_total',r.total);
-  if(typeof r.service_email_notice_acknowledged!=='undefined'){
-    var emailNotice=$('service_email_notice_acknowledged');
-    if(emailNotice&&emailNotice.checked===!!base.service_email_notice_acknowledged){emailNotice.checked=!!r.service_email_notice_acknowledged;emailNotice.dispatchEvent(new Event('input',{bubbles:true}));emailNotice.dispatchEvent(new Event('change',{bubbles:true}));}
+  if(typeof r.full_insurance==='boolean'&&r.full_insurance!==base.full_insurance){
+    // The tablet used the sent pricing context. Do not mix it with office
+    // overrides or a different vehicle, period, extras or price basis.
+    if(!agreementChanged){
+      incoming('full_insurance',r.full_insurance);
+      if(typeof r.insurance_total==='number'&&Number.isFinite(r.insurance_total))setField('insurance_total',r.insurance_total);
+      if(typeof r.franchise==='number'&&Number.isFinite(r.franchise))setField('franchise',r.franchise);
+      if(typeof r.total==='number'&&Number.isFinite(r.total))setField('contract_total',r.total);
+    }else conflict=true;
   }
-  var drawn=drawSignature(r.signature_data_url);
-  var form=$('reservationForm');
-  if(form){
-    form.dataset.clientDataChecked='1';
-    form.dataset.clientTermsAccepted='1';
-    form.dataset.clientTermsAcceptedAt=r.accepted_terms_at||'';
-    form.dataset.clientSignatureDataUrl=r.signature_data_url||'';
-    form.dataset.clientSignatureDrawn=drawn?'1':'0';
+  if(typeof r.service_email_notice_acknowledged==='boolean'&&r.service_email_notice_acknowledged!==base.service_email_notice_acknowledged)incoming('service_email_notice_acknowledged',r.service_email_notice_acknowledged);
+  var form=merge.form;
+  if(form&&!agreementChanged){
+    if(r.data_checked===true)form.dataset.clientDataChecked='1';
+    if(r.accepted_terms===true){
+      form.dataset.clientTermsAccepted='1';
+      form.dataset.clientTermsAcceptedAt=r.accepted_terms_at||'';
+    }
+    if(r.signature_data_url&&!merge.dirty.has('signature')){
+      form.dataset.clientSignatureDataUrl=r.signature_data_url;
+      form.dataset.clientSignatureDrawn=drawSignature(r.signature_data_url,merge)?'1':'0';
+    }else if(r.signature_data_url)conflict=true;
   }
-  document.dispatchEvent(new CustomEvent('larios:client-tablet-completed',{detail:Object.assign({contract_id:activeContractId},r)}));
+  return{conflict:conflict,agreementChanged:agreementChanged};
 }
 function ensureViewButton(){var b=$('lrViewTablet'),res=$('reservation'),tb=res&&res.querySelector('.toolbar');if(!tb)return;if(!b){b=document.createElement('button');b.type='button';b.id='lrViewTablet';b.className='lrViewTablet';b.textContent='Ver en directo';b.onclick=showLiveView;var send=$('lrSendTablet');if(send)send.insertAdjacentElement('afterend',b);else tb.appendChild(b)}b.disabled=!currentJob||String(window.LariosCurrentContractId||'')!==String(activeContractId);b.title=b.disabled?'Envía primero esta reserva a una tablet':'Ver los datos que está escribiendo el cliente';}
 function ensureButton(){
