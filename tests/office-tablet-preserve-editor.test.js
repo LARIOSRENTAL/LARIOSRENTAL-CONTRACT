@@ -1,9 +1,11 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { JSDOM } = require('jsdom');
+const { webcrypto } = require('node:crypto');
 
 const root = process.env.LARIOS_SOURCE || 'app-v84/www';
 const tick = () => new Promise(resolve => setImmediate(resolve));
+const settleOpen = () => new Promise(resolve=>setTimeout(resolve,370));
 const flush = async () => { for (let i = 0; i < 5; i++) await tick(); };
 const saved = {
   status: 'draft', updated_at: 'fixture-1', customer_name: 'Nombre guardado',
@@ -26,9 +28,11 @@ async function setup({priceBlocked=false}={}){
     <div class="extrasTable"><label><input id="extra_fixture" type="checkbox">Extra de prueba</label></div><canvas id="signatureCanvas"></canvas>
     </form></section>`,{url:'https://test.invalid/',runScripts:'outside-only',pretendToBeVisual:true});
   const w=dom.window,d=w.document,$=id=>d.getElementById(id);
+  Object.defineProperty(w.crypto,'subtle',{value:webcrypto.subtle});
+  w.TextEncoder=TextEncoder;
   const observers=[], Observer=w.MutationObserver;
   w.MutationObserver=class extends Observer{constructor(fn){super(fn);observers.push(this)}};
-  const c={status:{status:'pending'}, ack:0, opens:[], assigned:null, finishPrice:null, refreshCount:0};
+  const c={status:{status:'pending'}, ack:0, opens:[], assigned:null, finishPrice:null, refreshCount:0, records:{}};
   w.cfg={supabaseUrl:'https://fixture.invalid',supabasePublishableKey:'fixture'};
   w.money=value=>String(value);
   w.LariosWebBooking={open(){},preservePayload:p=>p};
@@ -48,7 +52,7 @@ async function setup({priceBlocked=false}={}){
       if(url.includes('/pricing?'))return [];
       if(call==='app_save_contract'){c.saved=body.p_payload;return c.saved;}
       if(call==='app_list_agenda'||call.startsWith('collaborators?')||call.startsWith('collaborator_aliases?'))return [];
-      if(call==='app_contract_record'){c.refreshCount++;return {...saved,id:body.p_contract_id,updated_at:'fixture-'+c.refreshCount};}
+      if(call==='app_contract_record'){c.refreshCount++;return {...saved,id:body.p_contract_id,updated_at:'fixture-'+c.refreshCount,...c.records[body.p_contract_id]};}
       if(call==='app_tablet_list_devices')return [{id:'test-tablet',label:'Tablet de prueba',last_seen_at:new Date().toISOString()}];
       if(call==='app_tablet_assign'){c.assigned=body.p_payload;return 'job-'+body.p_contract_id;}
       if(call==='app_tablet_job')return c.status;
@@ -131,6 +135,7 @@ async function setup({priceBlocked=false}={}){
     try{
       f.input('service_email_notice_acknowledged',true);
       await f.send();
+      f.input('rental_price','78.00'); // generated pricing format change is not a new agreement
       await f.complete({customer_phone:'',customer_email:'nuevo@example.invalid',customer_address_parts:tabletAddress,
         full_insurance:true,insurance_total:15,franchise:0,total:93,service_email_notice_acknowledged:false,
         data_checked:true,accepted_terms:true,accepted_terms_at:'2026-12-05T13:00:00Z',signature_data_url:'data:image/png;base64,test'});
@@ -186,6 +191,45 @@ async function setup({priceBlocked=false}={}){
       assert.equal(f.$('customer_name').value,'Otras señas');
       assert.equal(f.$('customer_email').value,saved.customer_email);
       assert.deepEqual(f.c.opens,['local-A','local-B']);
+    }finally{f.close();}
+  }
+  {
+    const f=await setup();
+    try{
+      const response={data_checked:true,accepted_terms:true,accepted_terms_at:'2026-12-05T13:00:00Z',signature_data_url:'data:image/png;base64,test',full_insurance:false,insurance_total:0,franchise:600,total:78};
+      await f.send();
+      f.$('reservation').classList.add('hidden');
+      f.c.records['local-A']={client_data_checked:true,client_terms_accepted:true,client_terms_accepted_at:response.accepted_terms_at,client_signature_data_url:response.signature_data_url};
+      await f.complete(response);
+      assert.equal(f.$('terms_accepted').checked,false,'hidden editor does not receive a late signature');
+      await f.w.LariosReservations.edit('local-A');
+      await settleOpen();
+      assert.equal(f.$('terms_accepted').checked,true,'same unchanged reservation restores late signature when reopened');
+      assert.equal(f.$('signatureCanvas').dataset.ink,'tablet');
+      f.$('signatureCanvas').dataset.ink='';
+      f.$('terms_accepted').checked=false;
+      await f.w.LariosReservations.edit('local-A');
+      await settleOpen();
+      assert.equal(f.$('terms_accepted').checked,true,'same-session accepted binding survives a second reopen');
+      f.$('signatureCanvas').dataset.ink='';
+      f.$('terms_accepted').checked=false;
+      f.c.records['local-A'].rental_price=99;
+      await f.w.LariosReservations.edit('local-A');
+      await settleOpen();
+      assert.equal(f.$('terms_accepted').checked,false,'changed rental amount invalidates prior signed context');
+      assert.equal(f.$('signatureCanvas').dataset.ink,'');
+      assert.match(f.$('lrTabletReceiptNote').textContent,/No se han aplicado/);
+    }finally{f.close();}
+  }
+  {
+    const f=await setup();
+    try{
+      f.c.records['local-A']={client_data_checked:true,client_terms_accepted:true,client_terms_accepted_at:'2026-12-05T13:00:00Z',client_signature_data_url:'data:image/png;base64,test'};
+      await f.w.LariosReservations.edit('local-A');
+      await settleOpen();
+      assert.equal(f.$('terms_accepted').checked,false);
+      assert.equal(f.$('signatureCanvas').dataset.ink,undefined);
+      assert.match(f.$('lrTabletReceiptNote').textContent,/La tablet envió una firma y la aceptación/);
     }finally{f.close();}
   }
   console.log('PASS tablet preserves in-flight and cleared office drafts, imports unchanged-field updates, and leaves a different reservation alone');

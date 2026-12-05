@@ -4,16 +4,17 @@ function $(id){return document.getElementById(id)}
 function normalize(v){return String(v||'').trim().toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^A-Z0-9]/g,'')}
 function modeFor(value){
   var g=normalize(value);
-  if(/^(BICI|BICICLETA|BICICLETAS|BICINORMAL|BICICLETAELECTRICA|BICIELECTRICA|BIKE|BICYCLE|EBIKE|ELECTRICBIKE|C11|B1|B2)$/.test(g))return 'bike';
-  if(/(^(MOTO|MOTOCICLETA|SCOOTER|CICLOMOTOR)|^(M1|M2)$|^(GRUPO|GROUP|G)?(50|125)(CC)?$)/.test(g))return 'motorcycle';
-  if(/^(COCHE|COCHES|CAR|CARS|TURISMO|(GRUPO|GROUP|G)?[A-Z][0-9]?)$/.test(g))return 'car';
+  if(/^(?:GRUPO|GROUP)?(?:BICI|BICICLETA|BICICLETAS|BICINORMAL|BICICLETAELECTRICA|BICIELECTRICA|BIKE|BICYCLE|EBIKE|ELECTRICBIKE|C11|B1|B2)$/.test(g))return 'bike';
+  if(/^(?:GRUPO|GROUP|G)?(?:MOTO|MOTOCICLETA|SCOOTER|CICLOMOTOR|MOTORCYCLE|MOTORBIKE|VESPA|M1$|M2$|(?:50|125)(?:CC)?$)/.test(g))return 'motorcycle';
+  if(/^(?:COCHE|COCHES|CAR|CARS|TURISMO|(?:GRUPO|GROUP|G)?[ABCDFGHIJKLQ])$/.test(g))return 'car';
   return '';
 }
 function vehicleMode(snapshot){
-  var types=[snapshot.vehicle_type,snapshot.vehicle_group,snapshot.category].map(modeFor);
-  return types.indexOf('bike')!==-1?'bike':types.indexOf('motorcycle')!==-1?'motorcycle':types.indexOf('car')!==-1?'car':'';
+  var types=[snapshot.vehicle_type,snapshot.assigned_vehicle_group,snapshot.vehicle_group,snapshot.category].map(modeFor);
+  return types.indexOf('motorcycle')!==-1?'motorcycle':types.indexOf('bike')!==-1?'bike':types.indexOf('car')!==-1?'car':'';
 }
 function allowsFull(snapshot){return vehicleMode(snapshot)==='car'}
+function standardFranchise(snapshot){return vehicleMode(snapshot)==='motorcycle'?400:Number(snapshot.franchise||0)}
 function needsAddress(snapshot){return vehicleMode(snapshot)!=='bike'}
 function setAddress(snapshot){
   var needed=needsAddress(snapshot),box=$('lrCustomerAddress');
@@ -48,5 +49,5 @@ function setInsuranceOptions(snapshot){
   if(full){full.hidden=!allowed;full.style.display=allowed?'':'none';if(full.tagName==='BUTTON')full.disabled=!allowed;}
   if(instructions)instructions.hidden=!allowed;
 }
-window.LariosTabletVehicleRules={allowsFull:allowsFull,setAddress:setAddress,hasContact:hasContact,contactMessage:contactMessage,reviewAddress:reviewAddress,contactPayload:contactPayload,setInsuranceOptions:setInsuranceOptions};
+window.LariosTabletVehicleRules={vehicleMode:vehicleMode,allowsFull:allowsFull,standardFranchise:standardFranchise,setAddress:setAddress,hasContact:hasContact,contactMessage:contactMessage,reviewAddress:reviewAddress,contactPayload:contactPayload,setInsuranceOptions:setInsuranceOptions};
 })();

@@ -95,7 +95,7 @@ function testPage(name){
         assert.equal(live.full_insurance,false);
       }
     }
-    for(const group of ['50cc','Grupo 125 cc','moto','M1','M2']){
+    for(const group of ['50cc','Grupo 125 cc','moto','M1','M2','125','G 125 cc','Group Scooter']){
       open(group);
       assert.equal($('lrCustomerAddress').hidden,false);
       assert.equal($('fullBox').hidden,true,name+': no full coverage option for '+group);
@@ -108,8 +108,12 @@ function testPage(name){
       w.goStep(2);w.goStep(3);
       const response=signAndSubmit();
       assert.equal(response.customer_address_parts.city,'Ciudad privada');
-      assert.notEqual(response.full_insurance,true);
+      assert.equal(response.full_insurance,false);
+      assert.equal(response.franchise,400);
     }
+    open('Grupo A',{assigned_vehicle_group:'125CC',franchise:600});
+    assert.equal($('fullBox').hidden,true,name+': actual scooter outranks booked car');
+    assert.equal($('standardFranchise').textContent,'400,00 €');
     for(const group of ['Grupo D','A']){
       open(group,{full_insurance:name==='cliente-v2.html'});
       assert.equal($('lrCustomerAddress').hidden,false);
