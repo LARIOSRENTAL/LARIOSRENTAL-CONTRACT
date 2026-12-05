@@ -1,5 +1,8 @@
 (function(){
 'use strict';
+// Older launchers could request this module after index.html already ran it.
+// Preserve the controller that owns the existing panel and its row listeners.
+if(window.LariosVehicleManager||document.getElementById('lrVehiclePanel'))return;
 const $=id=>document.getElementById(id);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let vehicles=[],archivedVehicles=[],contracts=[],installed=false,editing=null,loadFlight=null,archiveFlight=null,occupancyAvailable=false,previousOverflow='',archiveMode=false;
