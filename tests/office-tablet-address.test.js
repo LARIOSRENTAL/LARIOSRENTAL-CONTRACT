@@ -6,7 +6,9 @@ for(const name of ['cliente.html','cliente-v2.html','cliente-v3.html','cliente-v
  let submitted=null,alerts=[];
  let poll;
  w.scrollTo=()=>{};w.alert=x=>alerts.push(x);w.setInterval=fn=>{poll=fn;return 1};w.clearInterval=()=>{};
- w.HTMLCanvasElement.prototype.getContext=()=>({scale(){},clearRect(){},beginPath(){},moveTo(){},lineTo(){},stroke(){}});
+ w.HTMLCanvasElement.prototype.getBoundingClientRect=()=>({width:200,height:100,left:0,top:0});
+ w.HTMLCanvasElement.prototype.getContext=()=>({scale(){},setTransform(){},clearRect(){},beginPath(){},moveTo(){},lineTo(){},stroke(){}});
+ w.requestAnimationFrame=fn=>{fn();return 1};
  w.HTMLCanvasElement.prototype.toDataURL=()=> 'data:image/png;base64,test';
  w.LARIOS_CONFIG={supabaseUrl:'https://test.invalid',supabasePublishableKey:'test-only'};
  const snapshot={customer_phone:'600123123',customer_email:'test@example.invalid',customer_address:'Rue Test 10, Paris 75001',customer_address_parts:{street:'Rue Test',number:'10',city:'Paris',postal_code:'75001'},total:100,franchise:400};
@@ -20,6 +22,7 @@ for(const name of ['cliente.html','cliente-v2.html','cliente-v3.html','cliente-v
  };
  const helper=html.match(/<script src="([^"?]+address[^"?]+\.js)/)[1];
  w.eval(fs.readFileSync(path.join(root,helper),'utf8'));
+ w.eval(fs.readFileSync(path.join(root,'tablet-vehicle-rules-v1.js'),'utf8'));
  const setParts=w.LariosAddress.setParts;let failOnce=true;
  w.LariosAddress.setParts=p=>{if(failOnce){failOnce=false;throw new Error('simulated temporary screen failure')}return setParts(p)};
  const inline=[...d.querySelectorAll('script:not([src])')].map(s=>s.textContent).join('\n');w.eval(inline);
@@ -37,7 +40,9 @@ for(const name of ['cliente.html','cliente-v2.html','cliente-v3.html','cliente-v
  // setupCanvas is scheduled: run it immediately for this isolated test.
  // Its regular timer is flushed through a patched setTimeout before opening again.
  w.setTimeout=fn=>{fn();return 1};w.goStep(4);
- const event={preventDefault(){},clientX:1,clientY:1};$('sig').onmousedown(event);$('sig').onmousemove({...event,clientX:2});$('sig').onmouseup(event);
+ const event={preventDefault(){},clientX:1,clientY:1},canvas=$('sig');
+ if(canvas.onpointerdown){canvas.onpointerdown(event);canvas.onpointermove({...event,clientX:2});canvas.onpointerup(event);}
+ else {canvas.onmousedown(event);canvas.onmousemove({...event,clientX:2});canvas.onmouseup(event);}
  w.submitAll();assert(submitted,'Tablet submit must carry the response');
  assert.equal(submitted.customer_phone,'600123123');assert.equal(submitted.customer_email,'test@example.invalid');
  assert.equal(submitted.customer_address,'12 High Street, London SW1A 1AA');

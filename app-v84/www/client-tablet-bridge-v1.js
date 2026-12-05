@@ -1,7 +1,7 @@
 (function(){'use strict';
 var currentJob=null,pollTimer=null,devices=[],activeContractId=null,sentSnapshot=null,latestClientResponse={},liveViewOpen=false,jobCompleted=false;
 var officeMerge=null,completionMessage='';
-var editFields=['customer_phone','customer_email','customer_address','customer_address_line','customer_address_city_postal','full_insurance','insurance_total','franchise','contract_total','service_email_notice_acknowledged'];
+var editFields=['terms_accepted','customer_phone','customer_email','customer_address','customer_address_line','customer_address_city_postal','full_insurance','insurance_total','franchise','contract_total','service_email_notice_acknowledged'];
 var priceFields=['full_insurance','insurance_total','franchise','contract_total','rental_price','rental_days','vehicle_group','vehicle_quantity','tariff94','young_driver','young_driver_amount','discount_percent','customer_birth_date','pickup_date','pickup_time','return_date','return_time','return_location','additional_name','additional_birth_date','additional_driving_license','additional_license_issued_by','additional_license_issue','additional_license_expiry'];
 var agreementFields=priceFields.concat(['customer_name','customer_document','customer_nationality','driving_license','license_issued_by','license_issue','license_expiry','additional_document','additional_nationality','assigned_vehicle_group','vehicle_plate','vehicle_model','vehicle_color','pickup_location']);
 function $(id){return document.getElementById(id)}
@@ -12,8 +12,21 @@ function snapshotOffice(id){
   officeControls().forEach(function(e){fields.set(e.id||e,controlValue(e))});
   return{fields:fields,dirty:new Set(),contractId:id,form:$('reservationForm')};
 }
+function clearTabletTerms(form){
+  if(!form)return;
+  delete form.dataset.clientTermsAccepted;
+  delete form.dataset.clientTermsAcceptedAt;
+  delete form.dataset.clientTermsContractId;
+}
+function tabletTermsAcceptedAt(){
+  var form=$('reservationForm');
+  if(!$('terms_accepted')?.checked||!form?.dataset.clientTermsContractId||
+     form.dataset.clientTermsContractId!==String(window.LariosCurrentContractId||''))return '';
+  return form.dataset.clientTermsAcceptedAt||'';
+}
 function trackOfficeEdit(e){
   var field=e.target,key=field?.id||field;
+  if(key==='terms_accepted'&&!field.checked)clearTabletTerms($('reservationForm'));
   if(officeMerge&&!jobCompleted&&String(window.LariosCurrentContractId||'')===String(officeMerge.contractId)&&officeMerge.fields.has(key))officeMerge.dirty.add(key);
 }
 document.addEventListener('input',trackOfficeEdit,true);
@@ -212,9 +225,12 @@ function applyResponse(r,merge){
   var form=merge.form;
   if(form&&!agreementChanged){
     if(r.data_checked===true)form.dataset.clientDataChecked='1';
-    if(r.accepted_terms===true){
+    if(r.accepted_terms===true&&untouched('terms_accepted')){
+      setField('terms_accepted',true);
       form.dataset.clientTermsAccepted='1';
-      form.dataset.clientTermsAcceptedAt=r.accepted_terms_at||'';
+      form.dataset.clientTermsContractId=String(merge.contractId);
+      var acceptedAt=Date.parse(r.accepted_terms_at||'');
+      form.dataset.clientTermsAcceptedAt=Number.isFinite(acceptedAt)?new Date(acceptedAt).toISOString():new Date().toISOString();
     }
     if(r.signature_data_url&&!merge.dirty.has('signature')){
       form.dataset.clientSignatureDataUrl=r.signature_data_url;
@@ -235,8 +251,8 @@ function ensureButton(){
 var style=document.createElement('style');
 style.textContent='.lrSendTablet,.lrViewTablet{border:0;border-radius:9px;padding:9px 12px;font-weight:800;white-space:nowrap}.lrSendTablet{margin-left:auto;background:#2563eb;color:white}.lrViewTablet{background:#0f766e;color:white}.lrViewTablet:disabled{background:#cbd5e1;color:#475569}.lrTabletShade{position:fixed;inset:0;background:rgba(17,24,39,.55)}#lrTabletModal{display:none;position:fixed;inset:0;z-index:99999;align-items:center;justify-content:center;padding:20px}#lrTabletModal.show{display:flex}.lrTabletBox{position:relative;background:#fff;border-radius:18px;padding:24px;width:min(520px,100%);max-height:90dvh;overflow:auto;box-shadow:0 22px 55px rgba(0,0,0,.25)}.lrTabletX{position:absolute;right:12px;top:8px;border:0;background:none;font-size:30px}.lrTabletHint{color:#6b7280;font-size:13px;margin:8px 0}.lrTabletState{padding:12px;border-radius:10px;background:#f3f4f6;font-weight:700;margin-top:8px}.lrTabletDone{background:#ecfdf5;color:#065f46}.lrTabletError{background:#fef2f2;color:#991b1b;padding:12px;border-radius:10px}.lrTabletDevice{display:flex;justify-content:space-between;align-items:center;width:100%;padding:13px;margin:8px 0;border:1px solid #d1d5db;border-radius:10px;background:white;text-align:left}.lrTabletDevice span{font-size:12px;color:#6b7280}.lrTabletLiveTitle{font-size:20px;font-weight:900;margin:8px 38px 12px 0}.lrTabletLiveButton{width:100%;margin-top:12px;padding:12px;border:0;border-radius:10px;background:#0f766e;color:#fff;font-weight:900}.lrTabletLiveRow{display:grid;grid-template-columns:38% 62%;gap:8px;padding:11px 4px;border-bottom:1px solid #e5e7eb;font-size:14px}.lrTabletLiveRow span{color:#64748b}.lrTabletLiveRow b{overflow-wrap:anywhere;text-align:right;color:#111827}.lrTabletLiveFoot{padding-top:12px;color:#64748b;font-size:12px}@media(max-width:520px){.lrSendTablet,.lrViewTablet{font-size:11px;padding:8px 7px}.lrTabletBox{padding:18px}}';
 document.head.appendChild(style);
-document.addEventListener('larios:reservation-opened',function(){setTimeout(ensureButton,50)});
+document.addEventListener('larios:reservation-opened',function(){clearTabletTerms($('reservationForm'));setTimeout(ensureButton,50)});
 var ob=new MutationObserver(function(){ensureButton()});ob.observe(document.body,{subtree:true,attributes:true,attributeFilter:['class'],childList:true});
 setTimeout(ensureButton,700);
-window.LariosClientTablet={open:showTabletPicker,status:checkStatus,viewLive:showLiveView};
+window.LariosClientTablet={open:showTabletPicker,status:checkStatus,viewLive:showLiveView,acceptedAt:tabletTermsAcceptedAt};
 })();
