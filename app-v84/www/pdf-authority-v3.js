@@ -94,7 +94,7 @@ function loadFontBytes(weight){
  return pdfFonts.get(weight);
 }
 function warmPdfResources(){return Promise.all([loadPdfLib(),loadTemplateBytes(),loadFontBytes('400'),loadFontBytes('700')])}
-async function buildPdf(record,snapshot,signature){const [,template,regularBytes,boldBytes]=await warmPdfResources();const doc=await PDFLib.PDFDocument.load(template.slice(0));doc.registerFontkit(window.fontkit);const p=doc.getPage(0),[font,bold]=await Promise.all([doc.embedFont(regularBytes.slice(0),{subset:true}),doc.embedFont(boldBytes.slice(0),{subset:true})]),f=snapshot||captureFinancialSnapshot();
+async function buildPdf(record,snapshot,signature,before,issued){const [,template,regularBytes,boldBytes]=await warmPdfResources();const doc=await PDFLib.PDFDocument.load(template.slice(0));doc.registerFontkit(window.fontkit);const p=doc.getPage(0),[font,bold]=await Promise.all([doc.embedFont(regularBytes.slice(0),{subset:true}),doc.embedFont(boldBytes.slice(0),{subset:true})]),f=snapshot||captureFinancialSnapshot();
 fit(p,font,72,708,195,7.2,cardValue(),false);fit(p,font,286,703,34,7.2,cardExpiryValue(),true);
 fit(p,font,72,680,280,8,val('customer_name'),false);fit(p,font,92,660,92,7.4,val('driving_license'),false);fit(p,font,252,660,58,7.4,disp(val('license_issue')),true);fit(p,font,92,638,92,7.4,val('license_issued_by'),false);fit(p,font,252,638,58,7.4,disp(val('license_expiry')),true);fit(p,font,92,616,92,7.4,val('customer_nationality'),false);fit(p,font,252,616,58,7.4,disp(val('customer_birth_date')),true);fit(p,font,92,596,92,7.4,val('customer_document'),false);fit(p,font,74,562,218,7,contractAddress(record),false);fit(p,font,94,544,90,7,val('customer_phone'),false);fit(p,font,74,522,158,7,val('customer_email'),false);
 fit(p,font,96,483,112,7.0,val('additional_name'),true);fit(p,font,252,483,64,7.0,disp(val('additional_birth_date')),true);fit(p,font,96,460,112,7.0,val('additional_driving_license'),true);fit(p,font,252,460,64,7.0,disp(val('additional_license_issue')),true);fit(p,font,96,437,112,7.0,val('additional_license_issued_by'),true);fit(p,font,252,437,64,7.0,disp(val('additional_license_expiry')),true);
@@ -110,6 +110,12 @@ p.drawRectangle({x:476,y:698,width:80,height:20,color:PDFLib.rgb(1,1,1)});fit(p,
 const fuelKind=String(val('fuel_type')||'').trim().toUpperCase();if(fuelKind.includes('GASOL'))p.drawText('X',{x:323,y:667,size:12,font:bold});if(fuelKind.includes('DIESEL'))p.drawText('X',{x:482,y:667,size:12,font:bold});
 if(!signature)throw new Error('Falta la firma del arrendatario.');
 try{const img=await doc.embedPng(signature);p.drawImage(img,{x:462,y:41,width:84,height:51})}catch(_){throw new Error('No se pudo incluir la firma en el PDF. Vuelve a firmar e inténtalo de nuevo.')}
+const annex=window.LariosVehicleCornerPhotos;
+if(record.pdf_path||before?.pdf_path){
+ // Never replace an issued PDF when its historical annex cannot be checked.
+ if(!issued||!annex)throw new Error('No se pudo comprobar el PDF emitido. Vuelve a abrir la reserva antes de regenerarlo.');
+ await annex.appendToPdf(doc,font,bold,record,before,PDFLib,issued);
+}else try{await annex?.appendToPdf(doc,font,bold,record,before,PDFLib)}catch(_){/* New-contract photos remain optional. */}
 const bytes=await doc.save();return{blob:new Blob([bytes],{type:'application/pdf'}),name:contractNo(record)+'.pdf'}
 }
 async function store(record,blob){const path=record.id+'/'+contractNo(record)+'.pdf';const r=await fetch(cfg.supabaseUrl+'/storage/v1/object/contracts/'+path,{method:'POST',headers:{apikey:cfg.supabasePublishableKey,Authorization:'Bearer '+token,'Content-Type':'application/pdf','x-upsert':'true'},body:blob});if(!r.ok)throw new Error('No se pudo guardar el PDF: '+await r.text());const linked=await rpcCall('app_set_contract_artifacts',{p_contract_id:record.id,p_pdf_path:path});if(!linked||linked.pdf_path!==path)throw new Error('El PDF se subió, pero Supabase no confirmó su vínculo a esta reserva. No se ha confirmado ni enviado el contrato.');return path}
@@ -127,6 +133,7 @@ async function finalize(){
  if(!signature){const canvas=$('signatureCanvas');canvas?.scrollIntoView?.({block:'center',behavior:'smooth'});if(canvas)canvas.style.border='2px solid #dc2626';return alert('Falta la firma del arrendatario. Firma y pulsa Aceptar firma antes de generar el contrato.')}
  if($('signatureCanvas'))$('signatureCanvas').style.border='';
  restoreFinancialSnapshot(snapshot);
+ const before=window.LariosCurrentContract?.id===id?window.LariosCurrentContract:null;
  const savedPayload=payload('draft',snapshot),hasEmail=!!savedPayload.customer_email;
  const b=[...document.querySelectorAll('button')].find(x=>/Generar contrato/i.test(x.textContent||'')),old=b?.textContent;
  generating=true;if(b){b.disabled=true;b.textContent='Guardando datos…'}
@@ -135,8 +142,16 @@ async function finalize(){
  try{
   // Fetch only static assets while the server saves the draft; all writes remain ordered.
   void warmPdfResources().catch(()=>{});
+  let issued;
+  if(before?.pdf_path){
+   if(!window.LariosVehicleCornerPhotos?.readIssuedAnnex)throw new Error('No se pudo comprobar el PDF emitido. Recarga la aplicación y vuelve a intentarlo.');
+   if(b)b.textContent='Comprobando PDF anterior…';
+   await loadPdfLib();
+   issued=await window.LariosVehicleCornerPhotos.readIssuedAnnex(id,before.pdf_path,PDFLib);
+   if(b)b.textContent='Guardando datos…';
+  }
   const draft=await rpc(savedPayload);if(String(draft?.status||'')!=='draft')throw new Error('No se guardó el contrato como borrador. No se generó ni se envió ningún PDF. Vuelve a abrir la reserva y prueba de nuevo.');setContractId(draft.id||id);measured('saveDataMs');
-  if(b)b.textContent='Creando PDF…';const pdf=await buildPdf(draft,snapshot,signature);measured('buildPdfMs');
+  if(b)b.textContent='Creando PDF…';const pdf=await buildPdf(draft,snapshot,signature,before,issued);measured('buildPdfMs');
   if(b)b.textContent='Guardando PDF…';await store(draft,pdf.blob);measured('uploadAndLinkMs');
   await rpc({...savedPayload,id:draft.id||id,status:'confirmed'});measured('confirmMs');
   try{await rpcCall('app_set_contract_generator',{p_contract_id:draft.id||id})}catch(generatorError){console.warn('No se pudo registrar el usuario generador',generatorError)}measured('generatorAuditMs');

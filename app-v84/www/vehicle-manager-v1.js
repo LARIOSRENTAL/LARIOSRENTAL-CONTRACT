@@ -113,7 +113,7 @@ function vehicleForm(v={}){
 
 function row(v){
   const state=stateOf(v),kind=vehicleType(v),stateText=state==='rented'?'ALQUILADO':state==='maintenance'?'MANTENIMIENTO':'DISPONIBLE';
-  return `<article class="lrVmRow" data-id="${esc(v.id)}"><div class="lrVmMain"><div class="lrVmTopline"><b>${esc(v.registration||'Sin matrícula')}</b><span class="lrVmBadge lrVmType">${esc(typeLabel(kind))}</span><span class="lrVmBadge ${state==='rented'?'lrVmRented':state==='maintenance'?'lrVmMaintenance':'lrVmAvailable'}">${stateText}</span></div><span>${esc([v.make,v.model].filter(Boolean).join(' ')||'Sin modelo')}${v.fuel_type?' · '+esc(v.fuel_type):''}</span></div>${admin()?`<div class="lrVmRowActions"><button onclick="LariosVehicleManager.edit('${v.id}')">Editar</button><button class="danger" onclick="LariosVehicleManager.remove('${v.id}')">Eliminar</button></div>`:''}</article>`;
+  return `<article class="lrVmRow" data-id="${esc(v.id)}"><div class="lrVmMain"><div class="lrVmTopline"><b>${esc(v.registration||'Sin matrícula')}</b><span class="lrVmBadge lrVmType">${esc(typeLabel(kind))}</span><span class="lrVmBadge ${state==='rented'?'lrVmRented':state==='maintenance'?'lrVmMaintenance':'lrVmAvailable'}">${stateText}</span></div><span>${esc([v.make,v.model].filter(Boolean).join(' ')||'Sin modelo')}${v.fuel_type?' · '+esc(v.fuel_type):''}</span></div><div class="lrVmRowActions"><button type="button" onclick="LariosVehicleManager.photos('${esc(v.id)}')">Fotos</button>${admin()?`<button onclick="LariosVehicleManager.edit('${v.id}')">Editar</button><button class="danger" onclick="LariosVehicleManager.remove('${v.id}')">Eliminar</button>`:''}</div></article>`;
 }
 function filterButton(label,key,value,active){return `<button type="button" class="lrVmFilter ${active?'active':''}" onclick="LariosVehicleManager.setFilter('${key}','${value}')">${label}</button>`}
 function selectedUnassigned(){
@@ -185,6 +185,17 @@ function open(){$('lrVehiclePanel')?.classList.remove('hidden');document.body.st
 function close(){$('lrVehiclePanel')?.classList.add('hidden');document.body.style.overflow='';}
 function newVehicle(){if(!admin())return;editing=null;$('lrVehicleEditor').innerHTML=vehicleForm();bindForm();}
 function edit(id){if(!admin())return;editing=vehicles.find(v=>v.id===id);$('lrVehicleEditor').innerHTML=vehicleForm(editing);bindForm();$('lrVehicleEditor').scrollIntoView({behavior:'smooth'});}
+function photos(id){
+  const vehicle=vehicles.find(v=>v.id===id),editor=$('lrVehicleEditor');
+  if(!vehicle||!editor||!window.LariosVehicleCornerPhotos)return;
+  editor.replaceChildren();
+  const section=document.createElement('section'),closeButton=document.createElement('button');
+  closeButton.type='button';closeButton.className='secondary';closeButton.textContent='Cerrar fotos';
+  closeButton.addEventListener('click',cancelEdit);
+  editor.append(closeButton,section);
+  window.LariosVehicleCornerPhotos.mount(section,vehicle,admin());
+  editor.scrollIntoView({behavior:'smooth'});
+}
 function cancelEdit(){editing=null;const e=$('lrVehicleEditor');if(e)e.innerHTML='';}
 function bindForm(){$('lrVehicleForm')?.addEventListener('submit',save);}
 
@@ -229,6 +240,6 @@ function install(){
   setInterval(patchFuelDefault,1200);
   load().catch(()=>{});
 }
-window.LariosVehicleManager={open,close,reload:load,newVehicle,edit,cancelEdit,remove,filter,setFilter,__test:{plate,vehicleType,stateOf,normalizeMakeModel,setVehicles:v=>vehicles=v}};
+window.LariosVehicleManager={open,close,reload:load,newVehicle,edit,photos,cancelEdit,remove,filter,setFilter,__test:{plate,vehicleType,stateOf,normalizeMakeModel,setVehicles:v=>vehicles=v}};
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',install,{once:true});else setTimeout(install,0);
 })();
