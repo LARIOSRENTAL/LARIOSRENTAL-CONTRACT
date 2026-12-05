@@ -70,6 +70,11 @@ function bind(input){
   if(!input||bound.has(input))return;
   let wrap=input.closest('.lrPlateTypeaheadWrap');
   if(!wrap){wrap=document.createElement('div');wrap.className='lrPlateTypeaheadWrap';input.parentNode.insertBefore(wrap,input);wrap.appendChild(input)}
+  // The registration selects and fills the model; keep the visual and keyboard
+  // order aligned by moving the existing typeahead, not re-creating its input.
+  const grid=wrap.parentElement;
+  const model=grid?.querySelector(':scope > #vehicle_model');
+  if(model&&(model.compareDocumentPosition(wrap)&Node.DOCUMENT_POSITION_FOLLOWING))grid.insertBefore(wrap,model);
   let box=wrap.querySelector('.lrPlateSuggestions');
   if(!box){box=document.createElement('div');box.className='lrPlateSuggestions';box.id='lrPlateSuggestions';box.setAttribute('role','listbox');box.hidden=true;wrap.appendChild(box)}
   bound.add(input);
