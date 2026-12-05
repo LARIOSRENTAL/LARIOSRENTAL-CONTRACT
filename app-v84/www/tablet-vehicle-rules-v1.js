@@ -4,8 +4,8 @@ function $(id){return document.getElementById(id)}
 function normalize(v){return String(v||'').trim().toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^A-Z0-9]/g,'')}
 function modeFor(value){
   var g=normalize(value);
-  if(/^(BICI|BICICLETA|BICICLETAS|BICINORMAL|BICICLETAELECTRICA|BICIELECTRICA|BIKE|BICYCLE|EBIKE|ELECTRICBIKE|C11)$/.test(g))return 'bike';
-  if(/(^(MOTO|MOTOCICLETA|SCOOTER|CICLOMOTOR)|^(GRUPO|GROUP|G)?(50|125)(CC)?$)/.test(g))return 'motorcycle';
+  if(/^(BICI|BICICLETA|BICICLETAS|BICINORMAL|BICICLETAELECTRICA|BICIELECTRICA|BIKE|BICYCLE|EBIKE|ELECTRICBIKE|C11|B1|B2)$/.test(g))return 'bike';
+  if(/(^(MOTO|MOTOCICLETA|SCOOTER|CICLOMOTOR)|^(M1|M2)$|^(GRUPO|GROUP|G)?(50|125)(CC)?$)/.test(g))return 'motorcycle';
   if(/^(COCHE|COCHES|CAR|CARS|TURISMO|(GRUPO|GROUP|G)?[A-Z][0-9]?)$/.test(g))return 'car';
   return '';
 }
