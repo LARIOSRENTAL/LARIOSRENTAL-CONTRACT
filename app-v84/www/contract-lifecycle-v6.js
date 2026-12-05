@@ -152,7 +152,7 @@ async function requestFuelChargeConfirmation(id,depositConfirmed){
 async function confirmFuelReturn(id,depositConfirmed){
  const raw=String($('lrFuelChargeAmount')?.value??'').trim().replace(',','.');
  const amount=Number(raw);
- if(!Number.isFinite(amount)||amount<0){alert('Indica un importe válido, incluido 0 €.');return}
+ if(!raw||!Number.isFinite(amount)||amount<0){alert('Indica un importe válido. Escribe 0 € si no se ha cobrado nada.');return}
  await markReturned(id,depositConfirmed,amount,true);
 }
 async function collected(id){if(window.LariosAccess?.isAdmin?.()!==true)return alert('Solo los administradores pueden gestionar la recogida del vehículo.');if(!contracts.length)await refreshData();const x=contract(id);if(!x)return alert('No se encontró el contrato de esta devolución. Actualiza la agenda e inténtalo de nuevo.');if(x.deposit_method==='preauthorization'&&window.LariosGuarantees){await window.LariosGuarantees.completeReturn(id);return}if(number(x.deposit)>0&&!x.deposit_return_confirmed_at){showPage('Confirmar devolución del depósito',`<div class="lrDepositConfirm"><b>DEPÓSITO · ${money(x.deposit)} €</b><p>Confirma que se ha gestionado la devolución de este depósito antes de marcar el vehículo como recogido.</p><div class="lrLifecycleActions"><button class="secondary" type="button" onclick="LariosLifecycle.close()">Cancelar</button><button class="lrAcceptDeposit" type="button" onclick="LariosLifecycle.confirmDeposit('${x.id}')">Aceptar y continuar</button></div></div>`);return}await requestFuelChargeConfirmation(id,false)}
