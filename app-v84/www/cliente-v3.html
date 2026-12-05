@@ -134,7 +134,7 @@ textarea{min-height:86px}
     <div id="step2" class="card hidden">
       <h2>2. Precio, seguro y franquicia <span class="en">Price, insurance and excess</span></h2>
       <div id="priceRows"></div>
-      <p class="muted">Seleccione el seguro que desea para este contrato.<span class="en">Select the insurance option you want for this rental.</span></p>
+      <p id="chooseInsuranceHint" class="muted">Seleccione el seguro que desea para este contrato.<span class="en">Select the insurance option you want for this rental.</span></p>
       <div class="insurance">
         <div id="standardBox" class="insuranceBox" onclick="chooseInsurance(false)">
           <div class="choice">Seguro estándar <span class="en">Standard insurance</span></div>
@@ -186,9 +186,11 @@ textarea{min-height:86px}
 
 <script src="config.js"></script>
 <script src="tablet-address-legacy-v1.js?v=20261016-1"></script>
+<script src="tablet-vehicle-rules-v1.js"></script>
 <script>
 (function(){
 var cfg=window.LARIOS_CONFIG||{},BASE=cfg.supabaseUrl+"/rest/v1/rpc/",KEY=cfg.supabasePublishableKey||"";
+var vehicleRules=window.LariosTabletVehicleRules;
 var token="",pair="",jobId="",snap={},checkedData=false,ink=false,timer=null,lastDone="",selectedFull=false;
 
 function $(id){return document.getElementById(id)}
@@ -250,11 +252,11 @@ function poll(){
 }
 function load(s){
   snap=s||{};
-  selectedFull=!!snap.full_insurance;
+  selectedFull=vehicleRules.allowsFull(snap)&&!!snap.full_insurance;
   checkedData=false;ink=false;
   $("phone").value=snap.customer_phone||"";
   $("email").value=snap.customer_email||"";
-  $("customer_address").value=snap.customer_address||"";window.LariosAddress.setParts(snap.customer_address_parts||{street:snap.customer_address||"",number:"",city:"",postal_code:""});
+  vehicleRules.setAddress(snap);
   $("terms").checked=false;
   $("termsLink").href=snap.conditions_url||"https://www.lariosrental.com/condiciones-generales/";
   $("termsLinkEn").href=snap.conditions_url||"https://www.lariosrental.com/condiciones-generales/";
@@ -263,10 +265,12 @@ function load(s){
   window.scrollTo(0,0);
 }
 window.chooseInsurance=function(full){
+  if(full&&!vehicleRules.allowsFull(snap))return;
   selectedFull=!!full;
   renderInsurance();
 };
 function renderInsurance(){
+  vehicleRules.setInsuranceOptions(snap);
   var f=Number(snap.franchise||0);
   $("priceRows").innerHTML=
     row("Precio alquiler · Rental price",money(snap.rental_price))+
@@ -292,7 +296,7 @@ function review(){
     row("Caducidad · Expiry",snap.license_expiry)+
     row("Teléfono · Phone",$("phone").value)+
     row("Email",$("email").value)+
-    row("Calle y número · Street and number",window.LariosAddress.read().street_number)+row("Ciudad / código postal · City / postal code",window.LariosAddress.read().city_postal);
+    vehicleRules.reviewAddress(snap,row);
 }
 function summary(){
   var f=Number(snap.franchise||0);
@@ -305,8 +309,8 @@ function summary(){
 }
 window.goStep=function(n){
   if(n===2){
-    if(!$("phone").value||!$("email").value||!window.LariosAddress.read().street_number||!window.LariosAddress.read().city_postal){
-      alert("Completa teléfono, email y domicilio. / Complete phone, email and address.");return;
+    if(!vehicleRules.hasContact(snap)){
+      alert(vehicleRules.contactMessage(snap));return;
     }
     if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test($("email").value)){
       alert("Revisa el email. / Check the email address.");return;
@@ -342,10 +346,7 @@ window.submitAll=function(){
   if(!checkedData){alert("Primero compruebe sus datos. / Please check your details first.");return}
   if(!$("terms").checked){alert("Debe aceptar las condiciones. / You must accept the terms and conditions.");return}
   if(!ink){alert("Falta la firma. / Signature required.");return}
-  var resp={
-    customer_phone:$("phone").value,
-    customer_email:$("email").value,
-    customer_address:$("customer_address").value,customer_address_parts:window.LariosAddress.read(),
+  var resp=Object.assign(vehicleRules.contactPayload(snap),{
     data_checked:true,
     accepted_terms:true,
     accepted_terms_at:new Date().toISOString(),
@@ -355,7 +356,7 @@ window.submitAll=function(){
     insurance_total:chosenInsuranceTotal(),
     franchise:selectedFull?0:Number(snap.franchise||0),
     total:chosenTotal()
-  };
+  });
   $("submitStatus").innerHTML='<div class="status">Enviando… / Sending…</div>';
   rpc("tablet_submit",{p_token:token,p_job_id:jobId,p_response:resp},function(err,d){
     if(err||d!==true){
