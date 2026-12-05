@@ -260,7 +260,8 @@ document.addEventListener('larios:client-tablet-completed',async function(event)
       if(String(window.LariosCurrentContractId||'')===String(id)){
         window.LariosCurrentContract=fresh;
       }
-      emitReservationOpened(fresh);
+      // Do not emit reservation-opened for this cache refresh: its listeners
+      // rehydrate form controls (including address, pricing and signature).
     }
   }catch(e){console.warn('No se pudo refrescar el contrato tras la tablet',e)}
 });
