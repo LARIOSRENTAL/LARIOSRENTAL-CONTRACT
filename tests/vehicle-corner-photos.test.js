@@ -12,12 +12,33 @@ for(const method of ['setKeywords','copyPages']){
     return original.apply(this,args);
   };
 }
+const embedJpg=PDF.PDFDocument.prototype.embedJpg;
+PDF.PDFDocument.prototype.embedJpg=function(bytes){
+  if(Object.prototype.toString.call(bytes)==='[object ArrayBuffer]')bytes=Buffer.from(bytes);
+  return embedJpg.call(this,bytes);
+};
 const photoSource = fs.readFileSync(require.resolve('../app-v84/www/vehicle-corner-photos-v1.js'), 'utf8');
 const authoritySource = fs.readFileSync(require.resolve('../app-v84/www/pdf-authority-v3.js'), 'utf8');
 const managerSource = fs.readFileSync(require.resolve('../app-v84/www/vehicle-manager-v1.js'), 'utf8');
 const indexSource = fs.readFileSync(require.resolve('../app-v84/www/index.html'), 'utf8');
 const migration = fs.readFileSync(require.resolve('../supabase/migrations/20261204113000_vehicle_corner_photos.sql'), 'utf8');
 const fixture = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgFBgcGBQgHBgcJCAgJDBMMDAsLDBgREg4THBgdHRsYGxofIywlHyEqIRobJjQnKi4vMTIxHiU2OjYwOiwwMTD/2wBDAQgJCQwKDBcMDBcwIBsgMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDD/wAARCAAKABADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAgb/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCZAFDP/9k=','base64');
+const privateTag='PRIVATE_EXIF_GPS_MUST_NOT_LEAK';
+function jpegSegment(marker,payload){
+  const prefix=Buffer.from([0xff,marker,0,0]);prefix.writeUInt16BE(payload.length+2,2);
+  return Buffer.concat([prefix,payload]);
+}
+function rawFixture(){
+  // Orientation 6 (right-side top), with synthetic metadata and enough
+  // APP segments to exceed the historical 800 KiB limit.
+  const exif=Buffer.from('45786966000049492a0008000000010012010300010000000600000000000000','hex');
+  const chunks=[jpegSegment(0xe1,Buffer.concat([exif,Buffer.from(privateTag)]))];
+  for(let n=0;n<13;n++)chunks.push(jpegSegment(0xee,Buffer.alloc(64_000,42)));
+  chunks.push(jpegSegment(0xfe,Buffer.from('PRIVATE COMMENT')));
+  const bytes=Buffer.concat([fixture.subarray(0,2),...chunks,fixture.subarray(2)]);
+  assert.ok(bytes.length>800*1024&&bytes.length<=1024*1024);
+  return new Blob([bytes],{type:'image/jpeg'});
+}
 const id = '00112233-4455-6677-8899-aabbccddeeff';
 const id2 = '00112233-4455-6677-8899-aabbccddee00';
 const plate = '0000ZZZ', plate2 = '0001ZZZ';
@@ -36,7 +57,7 @@ function mountFixture(initial={}){
   const dom=new JSDOM(`<!doctype html><section id="reservation">
     <form id="reservationForm"><input id="vehicle_plate" value="${plate}">
     <input id="vehicle_group" value="B"><input id="vehicle_quantity" value="1">
-    <div class="contractStep"><canvas id="damageCanvas"></canvas><button type="button" id="keepDrawing">Borrar marcas</button></div>
+    <div class="contractStep"><h3>Estado del vehículo</h3><canvas id="damageCanvas"></canvas><button type="button" id="keepDrawing">Borrar marcas</button></div>
     </form></section><div id="lrVehicleEditor"></div>`,{url:'https://synthetic.invalid/',runScripts:'outside-only',pretendToBeVisual:true});
   const w=dom.window,d=w.document,stats={list:0,download:0,uploads:0,urlRevokes:0,fetches:[]};
   const store=new Map(Object.entries(initial));
@@ -102,10 +123,11 @@ async function pdfWith(api,record,prior){
   const verified=await PDF.PDFDocument.load(await doc.save());
   return {added,doc:verified};
 }
-async function checkGenerateButton(fixture,expectPhotos,issuedOptions){
+async function checkGenerateButton(fixture,expectPhotos,issuedOptions,mailExpected=false){
   const {w,d,stats}=fixture, form=d.getElementById('reservationForm');
   const required={customer_name:'CLIENTE SINTÉTICO',customer_phone:'600000000',customer_document:'PRUEBA',
     driving_license:'PRUEBA',payment_method:'Efectivo',rental_price:'87',rental_days:'1',fuel_out:'3/8'};
+  if(mailExpected)required.customer_email='example@invalid.test';
   for(const [id,value] of Object.entries(required)){
     const input=d.createElement('input');input.id=id;input.value=value;form.append(input);
   }
@@ -123,7 +145,7 @@ async function checkGenerateButton(fixture,expectPhotos,issuedOptions){
   buttons.className='finalActions';button.textContent=issuedOptions?'Regenerar contrato y enviar':'Generar contrato y enviar';button.type='button';
   buttons.append(button);form.append(buttons);
   const saveStatuses=[],alerts=[];
-  let uploaded,preview,clicked;
+  let uploaded,preview,clicked,mailBody;
   w.alert=message=>alerts.push(message);
   w.PDFLib=PDF;
   w.fontkit=require('../app-v84/node_modules/@pdf-lib/fontkit');
@@ -148,7 +170,11 @@ async function checkGenerateButton(fixture,expectPhotos,issuedOptions){
     if(url.pathname.endsWith('/object/contracts/'+contractPath)){uploaded=opts.body;return {ok:true}}
     if(url.pathname.endsWith('/rpc/app_set_contract_artifacts'))return {ok:true,json:async()=>({pdf_path:contractPath})};
     if(url.pathname.endsWith('/rpc/app_set_contract_generator'))return {ok:true,json:async()=>({})};
-    assert.ok(!url.pathname.includes('send-contract'),'no email service in this test');
+    if(url.pathname.endsWith('/functions/v1/send-contract')){
+      assert.ok(mailExpected,'only use mocked email for explicit case');
+      assert.ok(uploaded,'canonical PDF comes before e-mail');
+      mailBody=JSON.parse(opts.body);return {ok:true,json:async()=>({ok:true,sent:true})};
+    }
     return offlineFetch(raw,opts);
   };
   const existingURL=w.URL.createObjectURL;
@@ -174,7 +200,68 @@ async function checkGenerateButton(fixture,expectPhotos,issuedOptions){
   const doc=await PDF.PDFDocument.load(await preview.arrayBuffer());
   assert.equal(doc.getPageCount(),expectPhotos?3:2,'either the original two pages, or one photo page appended after them');
   if(expectPhotos)assert.equal(photoCount(doc),issuedOptions?.count||4);
+  if(mailExpected)assert.deepEqual(mailBody,{contract_id:testRecord.id});
   return stats;
+}
+async function checkOfficePrint(keyword,expected,changed){
+  const pdf=await PDF.PDFDocument.create();
+  pdf.addPage([594,841]);pdf.addPage([595,842]);const annex=pdf.addPage([596,843]);
+  const image=await pdf.embedJpg(new Uint8Array(fixture));annex.drawImage(image,{x:10,y:15,width:32,height:20});
+  if(keyword)pdf.setKeywords([keyword]);
+  const canonical=new Blob([await pdf.save()],{type:'application/pdf'});
+  const dom=new JSDOM('<!doctype html><body></body>',{url:'https://synthetic.invalid/',runScripts:'outside-only'});
+  const {window:w}=dom;
+  const calls=[],alerts=[],display=[];
+  const script=fs.readFileSync(require.resolve('../app-v84/www/contract-download-v1.js'),'utf8');
+  const storage='/storage/v1/object/authenticated/contracts/'+contractId+'/LR-999999.pdf';
+  const base='https://synthetic.invalid';
+  w.cfg={supabaseUrl:base,supabasePublishableKey:'mock-publishable'};
+  w.token='mock-staff-session';w.PDFLib=PDF;w.Blob=Blob;
+  w.setInterval=()=>0;
+  w.setTimeout=(fn,ms)=>{if(ms===1400)fn();return 0};
+  w.URL.createObjectURL=blob=>{display.push(blob);return 'blob:synthetic/'+display.length};
+  w.HTMLAnchorElement.prototype.click=function(){};
+  w.alert=message=>alerts.push(message);
+  let popupPrints=0,popupClosed=false;
+  w.open=()=>({document:{write(){},close(){}},location:{replace(){}},focus(){},print(){popupPrints++},close(){popupClosed=true}});
+  w.fetch=async (raw,opts={})=>{
+    const url=new URL(raw);
+    assert.equal(opts.headers.Authorization,'Bearer mock-staff-session');
+    assert.equal(url.host,'synthetic.invalid');
+    calls.push([url.pathname,opts.method||'GET']);
+    if(url.pathname==='/rest/v1/rpc/app_list_contracts')return {ok:true,json:async()=>[
+      {id:contractId,contract_number:999999,pdf_path:contractId+'/LR-999999.pdf'}]};
+    assert.equal(url.pathname,storage);
+    assert.equal(opts.method,undefined,'never writes, uploads or e-mails the print derivative');
+    return {ok:true,blob:async()=>canonical};
+  };
+  try{
+    w.eval(script);
+    assert.match(script,/blob=await printPdfBlob\(c\);await showNativePreview\(c,blob\)/,'Android print preview uses the same derivative');
+    await w.LariosContractDownload.print(contractId);
+    if(!expected){
+      assert.equal(display.length,0);assert.equal(popupPrints,0);assert.equal(popupClosed,true);
+      assert.match(alerts[0],/No se imprimió/);return;
+    }
+    assert.deepEqual(alerts,[]);
+    assert.equal(popupPrints,1);
+    assert.equal(display.length,1);
+    assert.equal(display[0]===canonical,!changed);
+    const printed=await PDF.PDFDocument.load(await display[0].arrayBuffer());
+    assert.equal(printed.getPageCount(),expected);
+    assert.deepEqual(printed.getPages().map(p=>p.getWidth()),[594,595,596].slice(0,expected));
+    if(changed)assert.ok(![...printed.context.enumerateIndirectObjects()].some(([,o])=>{
+      return o.dict?.get(PDF.PDFName.of('Subtype'))?.toString()==='/Image';
+    }),'annex image nonprintable and not retained as an orphan');
+    await w.LariosContractDownload.download(contractId);
+    assert.equal(display[1],canonical,'normal download always retains full canonical PDF');
+    const original=await PDF.PDFDocument.load(await canonical.arrayBuffer());
+    assert.equal(original.getPageCount(),3);
+    assert.equal(photoCount(original),1);
+    assert.deepEqual(calls,[
+      ['/rest/v1/rpc/app_list_contracts','POST'],[storage,'GET'],[storage,'GET']
+    ]);
+  }finally{dom.window.close()}
 }
 function photoCount(doc){
   const page=doc.getPage(doc.getPageCount()-1);
@@ -201,6 +288,7 @@ function photoCount(doc){
     assert.equal(api.__test.formatDate(dates[0]).includes('19:17'),true);
     await wait(()=>d.querySelectorAll('#lrContractVehiclePhotos .lrVehiclePhotoCell').length===4,'4 angles in Editar reserva');
     assert.ok(d.getElementById('damageCanvas'));
+    assert.equal(d.getElementById('lrContractVehiclePhotos').parentElement,d.getElementById('damageCanvas').closest('.contractStep'),'photos are inside the actual damage step');
     assert.ok(d.getElementById('keepDrawing'));
     assert.equal(d.querySelectorAll('#lrContractVehiclePhotos input[capture=environment]').length,4);
     assert.equal(d.querySelectorAll('#lrContractVehiclePhotos input[required]').length,0);
@@ -253,12 +341,57 @@ function photoCount(doc){
       assert.equal(noAnnex.doc.getPageCount(),2);
     }finally{timeout.dom.window.close()}
   }finally{first.dom.window.close()}
+  const originals=mountFixture();
+  try{
+    const {w,d,api,stats,store}=originals;
+    const raw=rawFixture(),src=new Uint8Array(await raw.arrayBuffer());
+    const clean=api.__test.inspectJpeg(src,true);
+    const plain=api.__test.inspectJpeg(new Uint8Array(fixture),true);
+    assert.equal(clean.orientation,6);
+    assert.deepEqual(Buffer.from(clean.bytes),Buffer.from(plain.bytes),'JPEG pixel/entropy stream is untouched; all metadata only is removed');
+    assert.throws(()=>api.__test.inspectJpeg(new Uint8Array([0xff,0xd8,0xff,0xd9])),/JPG válido/);
+    await wait(()=>d.querySelectorAll('#lrContractVehiclePhotos .lrVehiclePhotoCell').length===4,'originals in damage step');
+    const input=d.querySelector('#lrContractVehiclePhotos input:not([capture])');
+    const attach=blob=>{Object.defineProperty(input,'files',{value:[blob],configurable:true});input.dispatchEvent(new w.Event('change',{bubbles:true}))};
+    attach(new Blob([Buffer.alloc(1024*1024+1)],{type:'image/jpeg'}));
+    await wait(()=>d.querySelector('#lrContractVehiclePhotos [role=status]').textContent.includes('1 MiB'),'oversize original visibly rejected');
+    assert.equal(stats.uploads,0);
+    attach(new Blob([Buffer.from('not jpg')],{type:'image/jpeg'}));
+    await wait(()=>d.querySelector('#lrContractVehiclePhotos [role=status]').textContent.includes('JPG válido'),'non-JPEG visibly rejected');
+    assert.equal(stats.uploads,0);
+    attach(raw);
+    await wait(()=>d.querySelector('#lrContractVehiclePhotos [role=status]').textContent.includes('foto guardada'),'original upload succeeds');
+    const saved=store.get(id+'/front-left.jpg').blob;
+    assert.equal(saved,raw,'selected JPEG storage receives exact original file object');
+    assert.deepEqual(Buffer.from(await saved.arrayBuffer()),Buffer.from(src));
+    const annex=await pdfWith(api,testRecord);
+    assert.equal(annex.doc.getPageCount(),3);
+    const page=annex.doc.getPage(2),xobjs=page.node.Resources().lookup(PDF.PDFName.of('XObject'),PDF.PDFDict);
+    const imageStream=annex.doc.context.lookup(xobjs.get(xobjs.keys()[0]));
+    assert.deepEqual(Buffer.from(imageStream.getContents()),Buffer.from(clean.bytes),'PDF image embeds original compressed data without private metadata');
+    const contentStreams=page.node.Contents();
+    const drawCommands=PDF.decodePDFRawStream(annex.doc.context.lookup(contentStreams.get(0))).decode();
+    assert.match(Buffer.from(drawCommands).toString(),/0 -1 1 0 [\d.]+ [\d.]+ cm/,'EXIF orientation 6 is applied when drawing');
+    w.LariosCurrentContract={...testRecord,status:'confirmed',pdf_path:'issued.pdf'};
+    w.LariosAccess={isAdmin:()=>true};
+    d.dispatchEvent(new w.Event('larios:reservation-opened'));
+    await new Promise(resolve=>setTimeout(resolve,150));
+    assert.ok(!d.getElementById('lrContractVehiclePhotos').hidden,'administrator can update current vehicle photo from an open issued contract');
+    w.LariosAccess={isAdmin:()=>false};
+    d.dispatchEvent(new w.Event('larios:reservation-opened'));
+    await wait(()=>d.getElementById('lrContractVehiclePhotos').hidden,'does not reopen locked issued contracts to employees');
+  }finally{originals.dom.window.close()}
+  const imported=mountFixture({[id+'/rear-right.jpg']:{date:dates[0],blob:rawFixture()}});
+  try{
+    await wait(()=>[...imported.d.querySelectorAll('#lrContractVehiclePhotos img')].some(img=>!img.hidden),'larger exact originals display when loaded from private storage');
+    assert.equal((await pdfWith(imported.api,testRecord)).doc.getPageCount(),3);
+  }finally{imported.dom.window.close()}
   if(fs.existsSync(require('node:path').join(__dirname,'../app-v84/node_modules/@pdf-lib/fontkit'))){
     for(const photos of [true,false]){
       const context=mountFixture(photos?Object.fromEntries(['front-left','front-right','rear-left','rear-right'].map((key,i)=>[id+'/'+key+'.jpg',{date:dates[i]}])):{});
       try{
         if(!photos)context.failures.list=true;
-        await checkGenerateButton(context,photos);
+        await checkGenerateButton(context,photos,undefined,photos);
       }finally{context.dom.window.close()}
     }
     const prior=mountFixture({[id+'/front-left.jpg']:{date:dates[0]}});
@@ -277,5 +410,9 @@ function photoCount(doc){
   }else{
     console.log('SKIP full button fixture: npm ci --prefix app-v84 installs fontkit');
   }
+  await checkOfficePrint('larios-corner-photo-annex-v1:'+contractId,2,true);
+  await checkOfficePrint('',3,false);
+  await checkOfficePrint('larios-corner-photo-annex-v1:'+id2,0,false);
+  console.log('PASS print-only copy excludes only verified photo annex; canonical download keeps it');
   console.log('PASS optional corner capture, compatible diagram, private vehicle storage, final PDF page and no-photo fallback');
 })().catch(error=>{console.error(error);process.exitCode=1});
