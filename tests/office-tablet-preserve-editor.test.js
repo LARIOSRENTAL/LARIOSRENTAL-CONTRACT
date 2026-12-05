@@ -21,16 +21,17 @@ async function setup({priceBlocked=false}={}){
   const dom = new JSDOM(`<section id="home"></section><section id="list"></section>
     <section id="reservation" class="hidden"><div class="toolbar"></div>
     <h2 id="reservationTitle"></h2><form id="reservationForm">
-    ${['customer_name','customer_phone','customer_email','customer_address','vehicle_plate','agency','rental_price','insurance_total','franchise','contract_total','discount_percent'].map(id=>`<input id="${id}">`).join('')}
-    ${['full_insurance','service_email_notice_acknowledged','young_driver'].map(id=>`<input type="checkbox" id="${id}">`).join('')}
+    ${['customer_name','customer_phone','customer_email','customer_address','vehicle_plate','agency','pickup_time','rental_price','insurance_total','franchise','contract_total','discount_percent'].map(id=>`<input id="${id}">`).join('')}
+    ${['terms_accepted','full_insurance','service_email_notice_acknowledged','young_driver'].map(id=>`<input type="checkbox" id="${id}">`).join('')}
     <div class="extrasTable"><label><input id="extra_fixture" type="checkbox">Extra de prueba</label></div><canvas id="signatureCanvas"></canvas>
-    </form></section>`,{url:'https://test.invalid/',runScripts:'outside-only'});
+    </form></section>`,{url:'https://test.invalid/',runScripts:'outside-only',pretendToBeVisual:true});
   const w=dom.window,d=w.document,$=id=>d.getElementById(id);
   const observers=[], Observer=w.MutationObserver;
   w.MutationObserver=class extends Observer{constructor(fn){super(fn);observers.push(this)}};
   const c={status:{status:'pending'}, ack:0, opens:[], assigned:null, finishPrice:null, refreshCount:0};
   w.cfg={supabaseUrl:'https://fixture.invalid',supabasePublishableKey:'fixture'};
   w.money=value=>String(value);
+  w.LariosWebBooking={open(){},preservePayload:p=>p};
   w.token='fixture';w.scrollTo=()=>{};w.setInterval=()=>1;w.clearInterval=()=>{};w.alert=assert.fail;
   w.Image=class{
     width=10;height=10;
@@ -45,6 +46,8 @@ async function setup({priceBlocked=false}={}){
     if(url.includes('/pricing?')&&pricePromise)await pricePromise;
     return {ok:true,json:async()=>{
       if(url.includes('/pricing?'))return [];
+      if(call==='app_save_contract'){c.saved=body.p_payload;return c.saved;}
+      if(call==='app_list_agenda'||call.startsWith('collaborators?')||call.startsWith('collaborator_aliases?'))return [];
       if(call==='app_contract_record'){c.refreshCount++;return {...saved,id:body.p_contract_id,updated_at:'fixture-'+c.refreshCount};}
       if(call==='app_tablet_list_devices')return [{id:'test-tablet',label:'Tablet de prueba',last_seen_at:new Date().toISOString()}];
       if(call==='app_tablet_assign'){c.assigned=body.p_payload;return 'job-'+body.p_contract_id;}
@@ -111,6 +114,7 @@ async function setup({priceBlocked=false}={}){
       assert.equal(f.$('service_email_notice_acknowledged').checked,false);
       assert.equal(f.$('customer_email').value,'tablet@example.invalid');
       assert.equal(f.$('reservationForm').dataset.clientTermsAccepted,undefined);
+      assert.equal(f.$('terms_accepted').checked,false,'stale tablet acceptance must never check the office form');
       assert.equal(f.$('reservationForm').dataset.clientDataChecked,undefined);
       assert.equal(f.$('reservationForm').dataset.clientSignatureDataUrl,undefined);
       assert.equal(f.$('signatureCanvas').dataset.ink,'office');
@@ -129,7 +133,7 @@ async function setup({priceBlocked=false}={}){
       await f.send();
       await f.complete({customer_phone:'',customer_email:'nuevo@example.invalid',customer_address_parts:tabletAddress,
         full_insurance:true,insurance_total:15,franchise:0,total:93,service_email_notice_acknowledged:false,
-        data_checked:true,accepted_terms:true,signature_data_url:'data:image/png;base64,test'});
+        data_checked:true,accepted_terms:true,accepted_terms_at:'2026-12-05T13:00:00Z',signature_data_url:'data:image/png;base64,test'});
       assert.equal(f.$('customer_phone').value,'');
       assert.equal(f.$('customer_email').value,'nuevo@example.invalid');
       assert.equal(f.$('customer_address_line').value,'Calle Tablet 22');
@@ -142,6 +146,14 @@ async function setup({priceBlocked=false}={}){
       assert.equal(f.$('reservationForm').dataset.clientTermsAccepted,'1');
       assert.ok(f.$('reservationForm').dataset.clientSignatureDataUrl);
       assert.equal(f.$('signatureCanvas').dataset.ink,'tablet');
+      assert.equal(f.$('terms_accepted').checked,true);
+      assert.equal(f.w.LariosClientTablet.acceptedAt(),'2026-12-05T13:00:00.000Z');
+      f.input('pickup_time','10:00');
+      f.w.alert=msg=>assert.equal(msg,'Reserva guardada.');
+      await f.w.LariosReservations.save('draft');
+      await flush();
+      assert.equal(f.c.saved.terms_accepted,true);
+      assert.equal(f.c.saved.terms_accepted_at,'2026-12-05T13:00:00.000Z');
     }finally{f.close();}
   }
   {
@@ -150,11 +162,12 @@ async function setup({priceBlocked=false}={}){
       await f.send();
       f.input('customer_name','Otro titular de prueba');
       await f.complete({customer_email:'contacto-tablet@example.invalid',full_insurance:true,insurance_total:15,
-        data_checked:true,accepted_terms:true,signature_data_url:'data:image/png;base64,test'});
+        data_checked:true,accepted_terms:true,accepted_terms_at:'2026-12-05T13:00:00Z',signature_data_url:'data:image/png;base64,test'});
       assert.equal(f.$('customer_name').value,'Otro titular de prueba');
       assert.equal(f.$('customer_email').value,'contacto-tablet@example.invalid');
       assert.equal(f.$('full_insurance').checked,false);
       assert.equal(f.$('reservationForm').dataset.clientTermsAccepted,undefined);
+      assert.equal(f.$('terms_accepted').checked,false,'stale tablet acceptance must never check the office form');
       assert.equal(f.$('signatureCanvas').dataset.ink,undefined);
       assert.match(f.$('lrTabletLive').textContent,/Vuelve a enviarla/);
     }finally{f.close();}
