@@ -142,7 +142,7 @@ textarea{min-height:86px}
           <div id="standardFranchise" class="big">—</div>
           <div class="tap">Pulse para seleccionar · Tap to select</div>
         </div>
-        <div id="fullBox" class="insuranceBox" onclick="chooseInsurance(true)">
+        <div id="fullBox" hidden style="display:none" class="insuranceBox" onclick="chooseInsurance(true)">
           <div class="choice">Seguro completo <span class="en">Full insurance</span></div>
           <div>Franquicia <span class="en">Excess</span></div>
           <div class="big">0 €</div>
@@ -186,7 +186,7 @@ textarea{min-height:86px}
 
 <script src="config.js"></script>
 <script src="tablet-address-legacy-v1.js?v=20261016-1"></script>
-<script src="tablet-vehicle-rules-v1.js"></script>
+<script src="tablet-vehicle-rules-v1.js?v=20261205-2"></script>
 <script>
 (function(){
 var cfg=window.LARIOS_CONFIG||{},BASE=cfg.supabaseUrl+"/rest/v1/rpc/",KEY=cfg.supabasePublishableKey||"";
@@ -271,7 +271,7 @@ window.chooseInsurance=function(full){
 };
 function renderInsurance(){
   vehicleRules.setInsuranceOptions(snap);
-  var f=Number(snap.franchise||0);
+  var f=vehicleRules.standardFranchise(snap);
   $("priceRows").innerHTML=
     row("Precio alquiler · Rental price",money(snap.rental_price))+
     row("Seguro · Insurance",selectedFull?"Seguro completo · Full insurance":"Seguro estándar · Standard insurance")+
@@ -299,7 +299,7 @@ function review(){
     vehicleRules.reviewAddress(snap,row);
 }
 function summary(){
-  var f=Number(snap.franchise||0);
+  var f=vehicleRules.standardFranchise(snap);
   $("summaryRows").innerHTML=
     row("Vehículo · Vehicle",((snap.vehicle_model||snap.vehicle_group||"")+" "+(snap.vehicle_plate||"")).replace(/^\s+|\s+$/g,""))+
     row("Entrega · Pick-up",(snap.pickup_date||"")+" "+(snap.pickup_time||"")+" · "+(snap.pickup_location||""))+
@@ -354,7 +354,7 @@ window.submitAll=function(){
     signature_data_url:$("sig").toDataURL("image/png"),
     full_insurance:selectedFull,
     insurance_total:chosenInsuranceTotal(),
-    franchise:selectedFull?0:Number(snap.franchise||0),
+    franchise:selectedFull?0:vehicleRules.standardFranchise(snap),
     total:chosenTotal()
   });
   $("submitStatus").innerHTML='<div class="status">Enviando… / Sending…</div>';
