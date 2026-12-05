@@ -2,20 +2,16 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let vehicles=[],contracts=[],installed=false,editing=null,catalogLoading=false;
+let vehicles=[],contracts=[],installed=false,editing=null,loadFlight=null,occupancyAvailable=false,previousOverflow='';
 let statusFilter='',typeFilter='';
 let occupancy={rented:new Set(),unassigned:{bike:0,ebike:0}};
 
 const headers=()=>({apikey:cfg.supabasePublishableKey,Authorization:'Bearer '+token,'Content-Type':'application/json'});
 async function request(path,opt={}){
+  if(typeof api==='function')return api(path,opt);
   const r=await fetch(cfg.supabaseUrl+'/rest/v1/'+path,{...opt,headers:{...headers(),...(opt.headers||{})}});
   if(!r.ok)throw new Error(await r.text());
   return r.status===204?null:r.json();
-}
-async function rpc(name,body={}){
-  const r=await fetch(cfg.supabaseUrl+'/rest/v1/rpc/'+name,{method:'POST',headers:headers(),body:JSON.stringify(body)});
-  if(!r.ok)throw new Error(await r.text());
-  return r.json();
 }
 const admin=()=>!!window.LariosAccess?.isAdmin?.();
 const plate=v=>String(v||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
@@ -27,7 +23,7 @@ function normalizeMakeModel(makeRaw,modelRaw){
   while(model.startsWith(make+' '))model=model.slice(make.length).trim();
   return{make,model:model||upper(modelRaw)};
 }
-const activeContract=c=>!['draft','returned','collected','cancelled'].includes(String(c?.status||'draft').toLowerCase());
+const activeContract=c=>!['draft','returned','collected','cancelled','canceled'].includes(String(c?.status||'draft').toLowerCase());
 
 function vehicleType(v){
   const cat=upper(v.category),text=upper([v.make,v.model,v.registration].filter(Boolean).join(' '));
@@ -39,7 +35,7 @@ function vehicleType(v){
 }
 function typeLabel(k){return({car:'Coche','50cc':'50cc','125cc':'125cc',bike:'Bicicleta',ebike:'E-bike'}[k]||'Vehículo')}
 function contractType(c){
-  const g=upper(c?.vehicle_group).replace(/^GRUPO\s+/,'');
+  const g=upper(c?.category||c?.vehicle_group).replace(/^GRUPO\s+/,'');
   if(g==='BICICLETA')return'bike';
   if(g==='E-BIKE'||g==='EBIKE')return'ebike';
   if(g==='50CC')return'50cc';
@@ -53,8 +49,9 @@ function bikeNumbers(raw,max){
 }
 function rebuildOccupancy(){
   const rented=new Set(),unassigned={bike:0,ebike:0};
+  const fleetById=new Map(vehicles.map(v=>[v.id,v.registration]));
   for(const c of contracts.filter(activeContract)){
-    const kind=contractType(c),raw=String(c.vehicle_plate||''),qty=Math.max(1,Number(c.vehicle_quantity||c.quantity||1)||1);
+    const kind=contractType(c),raw=String(c.vehicle_plate||fleetById.get(c.vehicle_id)||''),qty=Math.max(1,Number(c.vehicle_quantity||c.quantity||1)||1);
     if(kind==='bike'){
       const nums=bikeNumbers(raw,22);nums.forEach(n=>rented.add('bike:'+n));
       if(nums.length<qty)unassigned.bike+=qty-nums.length;
@@ -68,7 +65,9 @@ function rebuildOccupancy(){
   occupancy={rented,unassigned};
 }
 function stateOf(v){
-  if(String(v.status||'').toLowerCase()==='maintenance')return'maintenance';
+  const recorded=String(v.status||'').toLowerCase();
+  if(recorded==='maintenance')return 'maintenance';
+  if(!occupancyAvailable)return recorded==='rented'?'rented':'available';
   const kind=vehicleType(v),r=String(v.registration||'');
   if(kind==='bike')return occupancy.rented.has('bike:'+Number(r))?'rented':'available';
   if(kind==='ebike'){
@@ -78,21 +77,28 @@ function stateOf(v){
   return occupancy.rented.has('reg:'+plate(r))?'rented':'available';
 }
 
-async function load(){
-  if(catalogLoading)return vehicles;
-  catalogLoading=true;
-  try{
-    const [fleet,rows]=await Promise.all([
-      request('vehicles?select=id,registration,make,model,fuel_type,category,status,notes&registration=not.is.null&status=neq.retired&order=registration'),
-      rpc('app_list_contracts',{})
+function load(){
+  if(loadFlight)return loadFlight;
+  loadFlight=(async()=>{
+    // Availability needs only those five fields; never load customer/contracts history.
+    const activeQuery=new URLSearchParams({
+      select:'status,category,quantity,vehicle_id,vehicle_plate:app_payload->>vehicle_plate',
+      status:'not.in.(draft,returned,collected,cancelled,canceled)',
+    });
+    const [fleet,active]=await Promise.all([
+      request('vehicles?select=id,registration,make,model,fuel_type,color,category,current_km,status&registration=not.is.null&status=not.in.(retired,sold)&order=registration'),
+      request('contracts?'+activeQuery).then(rows=>({rows})).catch(()=>null),
     ]);
-    vehicles=(Array.isArray(fleet)?fleet:[]).filter(v=>String(v.registration||'').trim()).sort((a,b)=>String(a.registration).localeCompare(String(b.registration),'es',{numeric:true,sensitivity:'base'}));
-    contracts=Array.isArray(rows)?rows:[];
+    if(!Array.isArray(fleet))throw new Error('No se pudo leer el listado.');
+    vehicles=fleet.filter(v=>String(v.registration||'').trim()&&!['retired','sold'].includes(String(v.status||'').toLowerCase()))
+      .sort((a,b)=>String(a.registration).localeCompare(String(b.registration),'es',{numeric:true,sensitivity:'base'}));
+    occupancyAvailable=Array.isArray(active?.rows);
+    contracts=occupancyAvailable?active.rows:[];
     rebuildOccupancy();
     render();
-    patchFuelDefault();
     return vehicles;
-  }finally{catalogLoading=false;}
+  })().finally(()=>{loadFlight=null;});
+  return loadFlight;
 }
 
 function vehicleForm(v={}){
@@ -113,7 +119,7 @@ function vehicleForm(v={}){
 
 function row(v){
   const state=stateOf(v),kind=vehicleType(v),stateText=state==='rented'?'ALQUILADO':state==='maintenance'?'MANTENIMIENTO':'DISPONIBLE';
-  return `<article class="lrVmRow" data-id="${esc(v.id)}"><div class="lrVmMain"><div class="lrVmTopline"><b>${esc(v.registration||'Sin matrícula')}</b><span class="lrVmBadge lrVmType">${esc(typeLabel(kind))}</span><span class="lrVmBadge ${state==='rented'?'lrVmRented':state==='maintenance'?'lrVmMaintenance':'lrVmAvailable'}">${stateText}</span></div><span>${esc([v.make,v.model].filter(Boolean).join(' ')||'Sin modelo')}${v.fuel_type?' · '+esc(v.fuel_type):''}</span></div><div class="lrVmRowActions"><button type="button" onclick="LariosVehicleManager.photos('${esc(v.id)}')">Fotos</button>${admin()?`<button onclick="LariosVehicleManager.edit('${v.id}')">Editar</button><button class="danger" onclick="LariosVehicleManager.remove('${v.id}')">Eliminar</button>`:''}</div></article>`;
+  return `<article class="lrVmRow" data-id="${esc(v.id)}"><div class="lrVmMain"><div class="lrVmTopline"><b>${esc(v.registration||'Sin matrícula')}</b><span class="lrVmBadge lrVmType">${esc(typeLabel(kind))}</span><span class="lrVmBadge ${state==='rented'?'lrVmRented':state==='maintenance'?'lrVmMaintenance':'lrVmAvailable'}">${stateText}</span></div><span>${esc([v.make,v.model].filter(Boolean).join(' ')||'Sin modelo')}${v.fuel_type?' · '+esc(v.fuel_type):''}</span></div><div class="lrVmRowActions"><button type="button" data-lr-vm-action="card">Ficha y fotos</button>${admin()?'<button type="button" data-lr-vm-action="edit">Editar</button>':''}</div></article>`;
 }
 function filterButton(label,key,value,active){return `<button type="button" class="lrVmFilter ${active?'active':''}" onclick="LariosVehicleManager.setFilter('${key}','${value}')">${label}</button>`}
 function selectedUnassigned(){
@@ -173,7 +179,7 @@ function renderFilterStates(){
 }
 function render(){
   const body=$('lrVehicleBody');if(!body)return;
-  body.innerHTML=`${admin()?'<button class="primary lrVmAdd" onclick="LariosVehicleManager.newVehicle()">+ Añadir vehículo</button>':'<div class="notice">Consulta de vehículos. Solo los administradores pueden añadir, modificar o eliminar.</div>'}
+  body.innerHTML=`${!occupancyAvailable?'<div class="notice">No se pudo comprobar la ocupación. Se muestra el estado registrado de cada vehículo.</div>':''}${admin()?'<button class="primary lrVmAdd" onclick="LariosVehicleManager.newVehicle()">+ Añadir vehículo</button>':'<div class="notice">Consulta de vehículos. Solo los administradores pueden modificarlos.</div>'}
   <div id="lrVehicleEditor"></div>
   <div class="lrVmFilters"><div><span>Estado</span><button type="button" class="lrVmFilter" data-lr-filter-status="available" onclick="LariosVehicleManager.setFilter('status','available')">Disponibles</button><button type="button" class="lrVmFilter" data-lr-filter-status="rented" onclick="LariosVehicleManager.setFilter('status','rented')">Alquilados</button></div><div><span>Tipo</span><button type="button" class="lrVmFilter" data-lr-filter-type="car" onclick="LariosVehicleManager.setFilter('type','car')">Coches</button><button type="button" class="lrVmFilter" data-lr-filter-type="50cc" onclick="LariosVehicleManager.setFilter('type','50cc')">50cc</button><button type="button" class="lrVmFilter" data-lr-filter-type="125cc" onclick="LariosVehicleManager.setFilter('type','125cc')">125cc</button><button type="button" class="lrVmFilter" data-lr-filter-type="bike" onclick="LariosVehicleManager.setFilter('type','bike')">Bicicletas</button><button type="button" class="lrVmFilter" data-lr-filter-type="ebike" onclick="LariosVehicleManager.setFilter('type','ebike')">E-bike</button></div></div>
   <input id="lrVmSearch" placeholder="Buscar matrícula, marca o modelo" oninput="LariosVehicleManager.filter()">
@@ -181,21 +187,60 @@ function render(){
   renderFilterStates();applyFilters();
 }
 
-function open(){$('lrVehiclePanel')?.classList.remove('hidden');document.body.style.overflow='hidden';load().catch(e=>alert('No se pudieron cargar los vehículos. '+e.message));}
-function close(){$('lrVehiclePanel')?.classList.add('hidden');document.body.style.overflow='';}
-function newVehicle(){if(!admin())return;editing=null;$('lrVehicleEditor').innerHTML=vehicleForm();bindForm();}
-function edit(id){if(!admin())return;editing=vehicles.find(v=>v.id===id);$('lrVehicleEditor').innerHTML=vehicleForm(editing);bindForm();$('lrVehicleEditor').scrollIntoView({behavior:'smooth'});}
-function photos(id){
-  const vehicle=vehicles.find(v=>v.id===id),editor=$('lrVehicleEditor');
-  if(!vehicle||!editor||!window.LariosVehicleCornerPhotos)return;
-  editor.replaceChildren();
-  const section=document.createElement('section'),closeButton=document.createElement('button');
-  closeButton.type='button';closeButton.className='secondary';closeButton.textContent='Cerrar fotos';
-  closeButton.addEventListener('click',cancelEdit);
-  editor.append(closeButton,section);
-  window.LariosVehicleCornerPhotos.mount(section,vehicle,admin());
-  editor.scrollIntoView({behavior:'smooth'});
+function reload(){
+  const body=$('lrVehicleBody');
+  if(body&&!$('lrVmRows'))body.textContent='Cargando vehículos…';
+  return load().catch(e=>{
+    const notice=document.createElement('p');
+    notice.className='notice';
+    notice.setAttribute('role','alert');
+    notice.textContent='No se pudieron cargar los vehículos. Pulsa Actualizar para reintentar.';
+    if(body){body.querySelector('[role="alert"]')?.remove();body.prepend(notice);}
+    console.warn('Fleet list unavailable',e);
+    return null;
+  });
 }
+function open(){
+  install();const panel=$('lrVehiclePanel');
+  if(!panel)return;
+  if(panel.classList.contains('hidden'))previousOverflow=document.body.style.overflow;
+  panel.classList.remove('hidden');document.body.style.overflow='hidden';return reload();
+}
+function close(){
+  const panel=$('lrVehiclePanel');
+  if(panel&&!panel.classList.contains('hidden')){
+    panel.classList.add('hidden');
+    document.body.style.overflow=previousOverflow;
+  }
+}
+function newVehicle(){if(!admin())return;editing=null;$('lrVehicleEditor').innerHTML=vehicleForm();bindForm();}
+function edit(id){
+  if(!admin())return;editing=vehicles.find(v=>v.id===id);const editor=$('lrVehicleEditor');
+  if(!editing||!editor)return;
+  editor.innerHTML=vehicleForm(editing);bindForm();editor.scrollIntoView?.({behavior:'smooth'});
+}
+function card(id){
+  const vehicle=vehicles.find(v=>v.id===id),editor=$('lrVehicleEditor');
+  if(!vehicle||!editor)return;
+  editing=null;
+  editor.innerHTML=`<section class="lrVmForm" aria-label="Ficha del vehículo">
+    <div class="lrVmTopline"><h2>Ficha del vehículo: ${esc(vehicle.registration)}</h2>
+      <button type="button" class="secondary" data-lr-vm-close>Cerrar ficha</button></div>
+    <dl><dt>Marca y modelo</dt><dd>${esc([vehicle.make,vehicle.model].filter(Boolean).join(' ')||'Sin datos')}</dd>
+    <dt>Tipo o grupo</dt><dd>${esc([typeLabel(vehicleType(vehicle)),vehicle.category].filter(Boolean).join(' · '))}</dd>
+    <dt>Combustible</dt><dd>${esc(vehicle.fuel_type||'Sin datos')}</dd>
+    <dt>Color</dt><dd>${esc(vehicle.color||'Sin datos')}</dd>
+    <dt>Kilometraje</dt><dd>${vehicle.current_km!=null&&Number.isFinite(Number(vehicle.current_km))?esc(new Intl.NumberFormat('es-ES').format(Number(vehicle.current_km))+' km'):'Sin datos'}</dd>
+    </dl><section data-lr-vm-photos></section></section>`;
+  editor.querySelector('[data-lr-vm-close]').addEventListener('click',cancelEdit);
+  const section=editor.querySelector('[data-lr-vm-photos]');
+  try{
+    if(typeof window.LariosVehicleCornerPhotos?.mount!=='function')throw new Error('Photo module unavailable');
+    window.LariosVehicleCornerPhotos.mount(section,vehicle,admin());
+  }catch(e){section.textContent='Las fotos no están disponibles en este momento.';console.warn('Fleet photos unavailable',e);}
+  editor.scrollIntoView?.({behavior:'smooth'});
+}
+const photos=card;
 function cancelEdit(){editing=null;const e=$('lrVehicleEditor');if(e)e.innerHTML='';}
 function bindForm(){$('lrVehicleForm')?.addEventListener('submit',save);}
 
@@ -218,28 +263,24 @@ async function remove(id){
 }
 function filter(){applyFilters()}
 
-function patchFuelDefault(){
-  const el=$('fuel_out'),section=$('reservation');if(!el||section?.classList.contains('hidden'))return;
-  const id=window.LariosCurrentContractId||'';if(el.dataset.lrFuelDefaultFor===id)return;
-  if(id&&!contracts.length)return;
-  const c=id?contracts.find(x=>x.id===id):null;if(id&&!c)return;
-  el.dataset.lrFuelDefaultFor=id;
-  const saved=String(c?.fuel_out||'').trim();if(saved){el.value=saved;return}
-  if(c&&c.status!=='draft')return;
-  if(el.tagName==='SELECT'&&![...el.options].some(o=>o.value==='0/8')){const o=document.createElement('option');o.value='0/8';o.textContent='0/8';el.insertBefore(o,el.firstChild)}
-  el.value='0/8';
-}
-
 function install(){
   if(installed)return;installed=true;
   const p=document.createElement('section');p.id='lrVehiclePanel';p.className='lrVehiclePanel hidden';p.innerHTML='<div class="lrVmShell"><header><button onclick="LariosVehicleManager.close()">←</button><div><b>Panel de vehículos</b><span>Disponibilidad en tiempo real según contratos</span></div><button onclick="LariosVehicleManager.reload()">Actualizar</button></header><div id="lrVehicleBody"></div></div>';document.body.appendChild(p);
-  document.querySelectorAll("button.card[onclick=\"openScreen('vehicles')\"]").forEach(b=>b.setAttribute('onclick','LariosVehicleManager.open()'));
+  // Keep the legacy inline target so the header shortcut can still find it.
+  document.addEventListener('click',e=>{
+    const button=e.target?.closest?.('#home button.card');
+    if(button?.getAttribute('onclick')==="openScreen('vehicles')"){
+      e.preventDefault();e.stopImmediatePropagation();open();
+    }
+  },true);
+  p.addEventListener('click',e=>{
+    const b=e.target?.closest?.('button[data-lr-vm-action]');if(!b)return;
+    const id=b.closest('.lrVmRow')?.dataset.id;
+    if(b.dataset.lrVmAction==='card')card(id);
+    if(b.dataset.lrVmAction==='edit')edit(id);
+  });
   const s=document.createElement('style');s.textContent='.lrVehiclePanel{position:fixed;inset:0;z-index:100012;background:#f4f6f8;overflow:auto;padding-top:env(safe-area-inset-top)}.lrVmShell{max-width:980px;min-height:100%;margin:auto;background:white;padding:16px}.lrVmShell>header{display:flex;gap:10px;align-items:center;border-bottom:1px solid #ddd;padding-bottom:12px}.lrVmShell>header div{display:grid;flex:1}.lrVmShell>header span,.lrVmRow span{font-size:12px;color:#6b7280}.lrVmShell button,.lrVmActions button,.lrVmRow button{padding:9px 11px;border:0;border-radius:9px;font-weight:800}.lrVmAdd{margin:14px 0}.lrVmForm{padding:14px;border:1px solid #bfdbfe;background:#eff6ff;border-radius:12px;margin-bottom:12px}.lrVmActions{display:flex;gap:8px;margin-top:8px}.lrVmFilters{display:grid;gap:10px;padding:12px;border:1px solid #e5e7eb;border-radius:12px;background:#f8fafc;margin:12px 0}.lrVmFilters>div{display:flex;gap:7px;align-items:center;flex-wrap:wrap}.lrVmFilters>div>span{font-size:11px;font-weight:900;text-transform:uppercase;color:#64748b;min-width:54px}.lrVmFilter{background:#fff;border:1px solid #cbd5e1!important;color:#334155}.lrVmFilter.active{background:#111827!important;color:#fff!important;border-color:#111827!important}.lrVmSummary{display:grid;gap:2px;padding:11px 12px;border-radius:10px;background:#eff6ff;color:#1e3a8a;margin:10px 0}.lrVmSummary span{font-size:12px}.lrVmSummary small{font-size:11px;line-height:1.35;color:#92400e;margin-top:4px}.lrVmModels{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:7px;margin:10px 0}.lrVmModel{display:grid;padding:8px 10px;border:1px solid #e5e7eb;border-radius:9px;background:#fff}.lrVmModel b{font-size:12px}.lrVmModel span{font-size:11px;color:#64748b}.lrVmRow{display:flex;gap:10px;align-items:center;padding:12px;border-bottom:1px solid #eee}.lrVmMain{display:grid;gap:3px;flex:1}.lrVmTopline{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.lrVmBadge{display:inline-block!important;padding:3px 6px;border-radius:999px;font-size:10px!important;font-weight:900}.lrVmType{background:#f1f5f9;color:#475569!important}.lrVmAvailable{background:#dcfce7;color:#166534!important}.lrVmRented{background:#fee2e2;color:#b91c1c!important}.lrVmMaintenance{background:#fef3c7;color:#92400e!important}.lrVmRow .danger{color:#b91c1c;background:#fee2e2}.lrVmRowActions{display:flex;gap:6px}@media(max-width:600px){.lrVmRow{align-items:stretch;flex-direction:column}.lrVmRowActions button{flex:1}.lrVmModels{grid-template-columns:1fr 1fr}.lrVmFilters>div>span{width:100%}}';document.head.appendChild(s);
-  const observer=new MutationObserver(()=>patchFuelDefault());observer.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['class']});
-  window.addEventListener('larios:access-ready',()=>load().catch(()=>{}));
-  setInterval(patchFuelDefault,1200);
-  load().catch(()=>{});
 }
-window.LariosVehicleManager={open,close,reload:load,newVehicle,edit,photos,cancelEdit,remove,filter,setFilter,__test:{plate,vehicleType,stateOf,normalizeMakeModel,setVehicles:v=>vehicles=v}};
+window.LariosVehicleManager={open,close,reload,newVehicle,edit,card,photos,cancelEdit,remove,filter,setFilter,__test:{plate,vehicleType,stateOf,normalizeMakeModel,setVehicles:v=>vehicles=v}};
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',install,{once:true});else setTimeout(install,0);
 })();
