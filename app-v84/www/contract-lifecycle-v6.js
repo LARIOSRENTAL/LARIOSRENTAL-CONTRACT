@@ -150,15 +150,26 @@ function returnDateTimeParts(value){
  return {date:o.year+'-'+o.month+'-'+o.day,time:o.hour+':'+o.minute};
 }
 async function requestFuelChargeConfirmation(id,depositConfirmed){
- const x=contract(id);if(!x)return alert('No se encontró el contrato para confirmar el cobro.');
+ let x=contract(id);if(!x)return alert('No se encontró el contrato para confirmar el cobro.');
+ // Agenda cards use a slim snapshot. Load the authoritative payload before deciding
+ // whether a WhatsApp return message exists or which return timestamp it recorded.
+ let payload=x.app_payload&&typeof x.app_payload==='object'?x.app_payload:{};
+ if(!payload.return_source_message){
+  try{
+   const rows=await rest('contracts?select=id,app_payload,return_date,return_time&id=eq.'+encodeURIComponent(id));
+   if(Array.isArray(rows)&&rows[0]){
+    x={...x,...rows[0]};
+    payload=x.app_payload&&typeof x.app_payload==='object'?x.app_payload:{};
+   }
+  }catch(e){console.warn('No se pudo recuperar el mensaje asociado a la devolución',e)}
+ }
  const amount=returnAmountDue(x),buttonId=String(id).replace(/[^a-zA-Z0-9-]/g,'');
- const payload=x.app_payload||{};
  const sourceAt=payload.return_source_message?returnDateTimeParts(payload.return_effective_at):null;
  const date=sourceAt?.date||String(x.return_date||payload.return_date||'').slice(0,10);
  const time=sourceAt?.time||String(x.return_time||payload.return_time||'').slice(0,5);
  const dateAttrs=sourceAt?' readonly':'',timeAttrs=sourceAt?' readonly':'';
  const timingNote=sourceAt?'Hora tomada del mensaje de WhatsApp y protegida frente a cambios manuales.':'No hay mensaje de WhatsApp asociado. Confirma o cambia la fecha y hora reales de devolución.';
- const html='<div class="lrFuelReturnConfirm"><b>CONFIRMAR COBRO · '+escapeHtml(x.contract_number||'')+'</b><p>'+timingNote+'</p><div class="formGrid"><label>Fecha de devolución<input id="lrReturnDate" type="date" value="'+escapeHtml(date)+'"'+dateAttrs+' required></label><label>Hora de devolución<input id="lrReturnTime" type="time" value="'+escapeHtml(time)+'"'+timeAttrs+' required></label></div><p>Confirma cuánto se ha cobrado. Puedes indicar 0 € si no se ha cobrado nada.</p><label>Importe cobrado (€)<input id="lrFuelChargeAmount" type="number" min="0" step="0.01" inputmode="decimal" value="'+amount.toFixed(2)+'"></label><div class="lrLifecycleActions"><button type="button" class="secondary" onclick="LariosLifecycle.close()">Cancelar</button><button type="button" class="lrAcceptFuel" onclick="LariosLifecycle.confirmFuelReturn(\''+buttonId+'\','+(depositConfirmed?'true':'false')+')">Confirmar e indicar como recogido</button></div></div>';
+ const html='<div class="lrFuelReturnConfirm"><b>CONFIRMAR COBRO · '+escapeHtml(x.contract_number||'')+'</b><p>'+timingNote+'</p><div class="formGrid"><label>Fecha de devolución<input id="lrReturnDate" type="date" value="'+escapeHtml(date)+'"'+dateAttrs+' required></label><label>Hora de devolución<input id="lrReturnTime" type="time" value="'+escapeHtml(time)+'"'+timeAttrs+' required></label></div><p>Confirma cuánto se ha cobrado. Puedes indicar 0 € si no se ha cobrado nada.</p><label>Importe cobrado (€)<input id="lrFuelChargeAmount" type="number" min="0" step="0.01" inputmode="decimal" value="'+amount.toFixed(2)+'"></label><div class="lrLifecycleActions"><button type="button" class="secondary" onclick="LariosLifecycle.close()">Cancelar</button><button type="button" class="lrAcceptFuel" onclick="LariosLifecycle.confirmFuelReturn(\\''+buttonId+'\\','+(depositConfirmed?'true':'false')+')">Confirmar e indicar como recogido</button></div></div>';
  showPage('Confirmar devolución y cobro',html);
 }
 async function confirmFuelReturn(id,depositConfirmed){
