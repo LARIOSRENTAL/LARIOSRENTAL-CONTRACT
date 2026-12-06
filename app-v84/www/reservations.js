@@ -400,6 +400,6 @@ if(agendaEditRoot){
   agendaEditRoot.addEventListener('pointerup',handleAgendaEditActivation,true);
   agendaEditRoot.addEventListener('click',handleAgendaEditActivation,true);
 }
-return {openNew,closeQuick,example,createQuick,close,save,loadAgenda,edit,printContract,cancelReservation,collected,reservationDate,getAgendaSnapshot:agendaSnapshot,returnLocationNeedsAttention,__coreEdit:edit,__coreVersion:'20260918-stable1'};
+return {openNew,closeQuick,example,createQuick,close,save,loadAgenda,edit,printContract,cancelReservation,collected,reservationDate,getAgendaSnapshot:agendaSnapshot,agendaLocation,agendaPlace,returnLocationNeedsAttention,__coreEdit:edit,__coreVersion:'20260918-stable1'};
 })();
 
