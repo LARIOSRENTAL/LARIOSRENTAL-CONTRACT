@@ -102,7 +102,7 @@ function agendaLocation(x,kind){
 }
 function agendaPlace(x,kind){
   const location=agendaLocation(x,kind);
-  const original=normPlace(x?.[kind+'_location']),isOther=/\\b(otra ubicacion|other location|autre emplacement|autre lieu|altra ubicazione|anderer standort|anderer ort)\\b/.test(original),simplified=isOther||location==='OFICINA'||location==='Aeropuerto'||location==='Cruceros'||location==='Estación de tren';
+  const original=normPlace(x?.[kind+'_location']),isOther=/\b(otra ubicacion|other location|autre emplacement|autre lieu|altra ubicazione|anderer standort|anderer ort)\b/.test(original),simplified=isOther||location==='OFICINA'||location==='Aeropuerto'||location==='Cruceros'||location==='Estación de tren';
   const detail=simplified?'':detailText(x);
   return [location,detail].filter(Boolean).join(' · ');
 }
