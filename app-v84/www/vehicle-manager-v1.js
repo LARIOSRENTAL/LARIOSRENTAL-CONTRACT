@@ -17,6 +17,8 @@ async function request(path,opt={}){
   return r.status===204||(r.status===201&&opt.headers?.Prefer==='return=minimal')?null:r.json();
 }
 const admin=()=>!!window.LariosAccess?.isAdmin?.();
+const employee=()=>window.LariosAccess?.isEmployee?.()===true;
+const canUpdatePhotos=()=>admin()||employee();
 const plate=v=>String(v||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
 const upper=v=>String(v||'').trim().toUpperCase();
 const ownerType=v=>v?.ownership_type==='third_party'?'third_party':'owned';
@@ -201,8 +203,8 @@ function renderFilterStates(){
 }
 function render(){
   const body=$('lrVehicleBody');if(!body)return;
-  body.innerHTML=`${!occupancyAvailable?'<div class="notice">No se pudo comprobar la ocupación. Se muestra el estado registrado de cada vehículo.</div>':''}${admin()?'<button class="primary lrVmAdd" onclick="LariosVehicleManager.newVehicle()">+ Añadir vehículo</button>':'<div class="notice">Consulta de vehículos. Solo los administradores pueden modificarlos.</div>'}
-  <button type="button" class="secondary" data-lr-vm-action="archive">Terceros archivados</button>
+  body.innerHTML=`${!occupancyAvailable?'<div class="notice">No se pudo comprobar la ocupación. Se muestra el estado registrado de cada vehículo.</div>':''}${admin()?'<button class="primary lrVmAdd" onclick="LariosVehicleManager.newVehicle()">+ Añadir vehículo</button>':'<div class="notice">${employee()?'Puedes actualizar las fotos. Solo los administradores pueden modificar los datos del vehículo.':'Consulta de vehículos. Solo los administradores pueden modificarlos.'}</div>'}
+  ${admin()?'<button type="button" class="secondary" data-lr-vm-action="archive">Terceros archivados</button>':''}
   <div id="lrVehicleEditor"></div>
   <div class="lrVmFilters"><div><span>Estado</span><button type="button" class="lrVmFilter" data-lr-filter-status="available" onclick="LariosVehicleManager.setFilter('status','available')">Disponibles</button><button type="button" class="lrVmFilter" data-lr-filter-status="rented" onclick="LariosVehicleManager.setFilter('status','rented')">Alquilados</button></div><div><span>Tipo</span><button type="button" class="lrVmFilter" data-lr-filter-type="car" onclick="LariosVehicleManager.setFilter('type','car')">Coches</button><button type="button" class="lrVmFilter" data-lr-filter-type="50cc" onclick="LariosVehicleManager.setFilter('type','50cc')">50cc</button><button type="button" class="lrVmFilter" data-lr-filter-type="125cc" onclick="LariosVehicleManager.setFilter('type','125cc')">125cc</button><button type="button" class="lrVmFilter" data-lr-filter-type="bike" onclick="LariosVehicleManager.setFilter('type','bike')">Bicicletas</button><button type="button" class="lrVmFilter" data-lr-filter-type="ebike" onclick="LariosVehicleManager.setFilter('type','ebike')">E-bike</button></div></div>
   <div class="lrVmFilters"><div><span>Titularidad</span>
@@ -318,7 +320,7 @@ function card(id){
   const section=editor.querySelector('[data-lr-vm-photos]');
   try{
     if(typeof window.LariosVehicleCornerPhotos?.mount!=='function')throw new Error('Photo module unavailable');
-    window.LariosVehicleCornerPhotos.mount(section,vehicle,admin()&&!archived);
+    window.LariosVehicleCornerPhotos.mount(section,vehicle,canUpdatePhotos()&&!archived);
   }catch(e){section.textContent='Las fotos no están disponibles en este momento.';console.warn('Fleet photos unavailable',e);}
   editor.scrollIntoView?.({behavior:'smooth'});
 }
