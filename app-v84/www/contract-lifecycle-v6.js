@@ -103,21 +103,21 @@ function decorateAgenda(){
       card.querySelectorAll('.agendaLifecycleActions').forEach(el=>el.remove());
       if(isReturn)card.querySelectorAll('button').forEach(el=>el.remove());
     }
-    if(isReturn&&number(x.deposit)>0&&x.deposit_method!=='preauthorization'&&!card.querySelector('.lrDepositBadge')){const badge=document.createElement('div');badge.className='lrDepositBadge';badge.textContent=x.deposit_return_confirmed_at?'DEPÓSITO DEVUELTO · '+money(x.deposit)+' €':'⚠ DEPÓSITO PENDIENTE DE DEVOLUCIÓN · '+money(x.deposit)+' €';card.insertBefore(badge,card.querySelector('button'))}
-    const pendingBadge=card.querySelector('.lrPendingBadge');if(isReturn&&number(x.pending_payment_amount)>0){const label='PENDIENTE DE PAGO · '+money(x.pending_payment_amount)+' €';if(pendingBadge){pendingBadge.textContent=label}else{const badge=document.createElement('div');badge.className='lrPendingBadge';badge.textContent=label;card.insertBefore(badge,card.querySelector('button'))}}else pendingBadge?.remove();
-    const paidBadge=card.querySelector('.lrStripePaidBadge'),stripePendingBadge=card.querySelector('.lrStripePendingBadge');if(x.payment_status==='paid'){stripePendingBadge?.remove();const label='PAGADO CON STRIPE · '+money(number(x.stripe_amount_cents)/100)+' €';if(paidBadge)paidBadge.textContent=label;else{const badge=document.createElement('div');badge.className='lrStripePaidBadge';badge.textContent=label;card.insertBefore(badge,card.querySelector('button'))}}else if(x.payment_status==='pending'){paidBadge?.remove();const label='PAGO STRIPE PENDIENTE · '+money(number(x.stripe_amount_cents)/100)+' €';if(stripePendingBadge)stripePendingBadge.textContent=label;else{const badge=document.createElement('div');badge.className='lrStripePendingBadge';badge.textContent=label;card.insertBefore(badge,card.querySelector('button'))}}else{paidBadge?.remove();stripePendingBadge?.remove()}
+    if(isReturn&&number(x.deposit)>0&&x.deposit_method!=='preauthorization'&&!card.querySelector('.lrDepositBadge')){const badge=document.createElement('div');badge.className='lrDepositBadge';badge.textContent=x.deposit_return_confirmed_at?'DEPÓSITO DEVUELTO · '+money(x.deposit)+' €':'⚠ DEPÓSITO PENDIENTE DE DEVOLUCIÓN · '+money(x.deposit)+' €';card.appendChild(badge)}
+    const pendingBadge=card.querySelector('.lrPendingBadge');if(isReturn&&number(x.pending_payment_amount)>0){const label='PENDIENTE DE PAGO · '+money(x.pending_payment_amount)+' €';if(pendingBadge){pendingBadge.textContent=label}else{const badge=document.createElement('div');badge.className='lrPendingBadge';badge.textContent=label;card.appendChild(badge)}}else pendingBadge?.remove();
+    const paidBadge=card.querySelector('.lrStripePaidBadge'),stripePendingBadge=card.querySelector('.lrStripePendingBadge');if(x.payment_status==='paid'){stripePendingBadge?.remove();const label='PAGADO CON STRIPE · '+money(number(x.stripe_amount_cents)/100)+' €';if(paidBadge)paidBadge.textContent=label;else{const badge=document.createElement('div');badge.className='lrStripePaidBadge';badge.textContent=label;card.appendChild(badge)}}else if(x.payment_status==='pending'){paidBadge?.remove();const label='PAGO STRIPE PENDIENTE · '+money(number(x.stripe_amount_cents)/100)+' €';if(stripePendingBadge)stripePendingBadge.textContent=label;else{const badge=document.createElement('div');badge.className='lrStripePendingBadge';badge.textContent=label;card.appendChild(badge)}}else{paidBadge?.remove();stripePendingBadge?.remove()}
     if(isAdmin&&isReturn&&x.status!=='draft'&&x.status!=='returned'&&x.status!=='collected'&&!card.querySelector('.agendaLifecycleActions')){const actions=document.createElement('div');actions.className='agendaLifecycleActions';actions.innerHTML=`<button type="button" onclick="LariosLifecycle.extend('${x.id}')">Ampliar reserva</button><button type="button" onclick="LariosLifecycle.changeVehicle('${x.id}')">Cambio de vehículo</button>`;card.appendChild(actions)}
   })
 }
 async function refreshAgenda(){if(typeof changeAgendaDate==='function')await changeAgendaDate();setTimeout(decorateAgenda,120);void refreshAgendaData().catch(e=>console.warn('Actualización de agenda',e))}
 const returningIds=new Set();
-async function markReturned(id,depositConfirmed,fuelCharge=null,paymentConfirmed=false){
+async function markReturned(id,depositConfirmed,fuelCharge=null,paymentConfirmed=false,returnDate=null,returnTime=null){
  if(returningIds.has(id))return;
  returningIds.add(id);
  const buttons=[...document.querySelectorAll('.agendaItem.rich button')].filter(b=>(b.getAttribute('onclick')||'').includes(id)&&/recogid|devolver/i.test(b.textContent||''));
  buttons.forEach(b=>{b.disabled=true;b.dataset.lrPendingReturn='1';b.textContent='Guardando...'});
  try{
-  await rpc('app_mark_contract_returned_with_fuel',{p_contract_id:id,p_deposit_confirmed:!!depositConfirmed,p_fuel_charge:fuelCharge,p_payment_confirmed:!!paymentConfirmed});
+  await rpc('app_mark_contract_returned_with_fuel_v2',{p_contract_id:id,p_deposit_confirmed:!!depositConfirmed,p_fuel_charge:fuelCharge,p_payment_confirmed:!!paymentConfirmed,p_return_date:returnDate,p_return_time:returnTime});
   closePage();
   // The server has now confirmed the return. Update button state immediately.
   buttons.forEach(b=>{b.textContent='Vehículo recogido';b.dataset.lrPendingReturn='';b.disabled=true});
@@ -143,17 +143,30 @@ function returnFuelChargeEstimate(x){
  return Math.max(0,Number(saved)||0,calculated);
 }
 function returnAmountDue(x){return Math.max(0,number(x?.return_payment_due??x?.app_payload?.return_payment_due),number(x?.pending_payment_amount??x?.app_payload?.pending_payment_amount),returnFuelChargeEstimate(x))}
+function returnDateTimeParts(value){
+ const d=new Date(value);if(!Number.isFinite(d.getTime()))return null;
+ const parts=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Madrid',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(d);
+ const o=Object.fromEntries(parts.map(p=>[p.type,p.value]));
+ return {date:o.year+'-'+o.month+'-'+o.day,time:o.hour+':'+o.minute};
+}
 async function requestFuelChargeConfirmation(id,depositConfirmed){
  const x=contract(id);if(!x)return alert('No se encontró el contrato para confirmar el cobro.');
  const amount=returnAmountDue(x),buttonId=String(id).replace(/[^a-zA-Z0-9-]/g,'');
- const html='<div class="lrFuelReturnConfirm"><b>CONFIRMAR COBRO · '+escapeHtml(x.contract_number||'')+'</b><p>Importe pendiente calculado. Confirma cuánto se ha cobrado; puedes cambiarlo e indicar 0 € si no se ha cobrado nada.</p><label>Importe cobrado (€)<input id="lrFuelChargeAmount" type="number" min="0" step="0.01" inputmode="decimal" value="'+amount.toFixed(2)+'"></label><div class="lrLifecycleActions"><button type="button" class="secondary" onclick="LariosLifecycle.close()">Cancelar</button><button type="button" class="lrAcceptFuel" onclick="LariosLifecycle.confirmFuelReturn(\''+buttonId+'\','+(depositConfirmed?'true':'false')+')">Confirmar e indicar como recogido</button></div></div>';
- showPage('Confirmar cobro pendiente',html);
+ const payload=x.app_payload||{};
+ const sourceAt=payload.return_source_message?returnDateTimeParts(payload.return_effective_at):null;
+ const date=sourceAt?.date||String(x.return_date||payload.return_date||'').slice(0,10);
+ const time=sourceAt?.time||String(x.return_time||payload.return_time||'').slice(0,5);
+ const dateAttrs=sourceAt?' readonly':'',timeAttrs=sourceAt?' readonly':'';
+ const timingNote=sourceAt?'Hora tomada del mensaje de WhatsApp y protegida frente a cambios manuales.':'No hay mensaje de WhatsApp asociado. Confirma o cambia la fecha y hora reales de devolución.';
+ const html='<div class="lrFuelReturnConfirm"><b>CONFIRMAR COBRO · '+escapeHtml(x.contract_number||'')+'</b><p>'+timingNote+'</p><div class="formGrid"><label>Fecha de devolución<input id="lrReturnDate" type="date" value="'+escapeHtml(date)+'"'+dateAttrs+' required></label><label>Hora de devolución<input id="lrReturnTime" type="time" value="'+escapeHtml(time)+'"'+timeAttrs+' required></label></div><p>Confirma cuánto se ha cobrado. Puedes indicar 0 € si no se ha cobrado nada.</p><label>Importe cobrado (€)<input id="lrFuelChargeAmount" type="number" min="0" step="0.01" inputmode="decimal" value="'+amount.toFixed(2)+'"></label><div class="lrLifecycleActions"><button type="button" class="secondary" onclick="LariosLifecycle.close()">Cancelar</button><button type="button" class="lrAcceptFuel" onclick="LariosLifecycle.confirmFuelReturn(\''+buttonId+'\','+(depositConfirmed?'true':'false')+')">Confirmar e indicar como recogido</button></div></div>';
+ showPage('Confirmar devolución y cobro',html);
 }
 async function confirmFuelReturn(id,depositConfirmed){
  const raw=String($('lrFuelChargeAmount')?.value??'').trim().replace(',','.');
- const amount=Number(raw);
+ const amount=Number(raw),date=String($('lrReturnDate')?.value||''),time=String($('lrReturnTime')?.value||'');
  if(!raw||!Number.isFinite(amount)||amount<0){alert('Indica un importe válido. Escribe 0 € si no se ha cobrado nada.');return}
- await markReturned(id,depositConfirmed,amount,true);
+ if(!date||!time){alert('Selecciona la fecha y hora reales de devolución.');return}
+ await markReturned(id,depositConfirmed,amount,true,date,time);
 }
 async function collected(id){if(window.LariosAccess?.isAdmin?.()!==true)return alert('Solo los administradores pueden gestionar la recogida del vehículo.');if(!contracts.length)await refreshData();const x=contract(id);if(!x)return alert('No se encontró el contrato de esta devolución. Actualiza la agenda e inténtalo de nuevo.');if(x.deposit_method==='preauthorization'&&window.LariosGuarantees){await window.LariosGuarantees.completeReturn(id);return}if(number(x.deposit)>0&&!x.deposit_return_confirmed_at){showPage('Confirmar devolución del depósito',`<div class="lrDepositConfirm"><b>DEPÓSITO · ${money(x.deposit)} €</b><p>Confirma que se ha gestionado la devolución de este depósito antes de marcar el vehículo como recogido.</p><div class="lrLifecycleActions"><button class="secondary" type="button" onclick="LariosLifecycle.close()">Cancelar</button><button class="lrAcceptDeposit" type="button" onclick="LariosLifecycle.confirmDeposit('${x.id}')">Aceptar y continuar</button></div></div>`);return}await requestFuelChargeConfirmation(id,false)}
 function selectedExtrasUi(){let total=0;for(const key of Object.keys(extraDefinitions)){if(!$('v2_'+key)?.checked)continue;const qty=Math.max(1,number($('v2_'+key+'_qty')?.value)||1),price=number($('v2_'+key+'_price')?.value);total+=qty*price;const out=$('v2_'+key+'_total');if(out)out.textContent=money(qty*price).replace('.',',')+' €'}for(const n of [1,2]){const name=$('v2_custom'+n+'_name')?.value.trim(),qty=Math.max(1,number($('v2_custom'+n+'_qty')?.value)||1),price=number($('v2_custom'+n+'_price')?.value),value=name?qty*price:0;total+=value;const out=$('v2_custom'+n+'_total');if(out)out.textContent=money(value).replace('.',',')+' €'}return total}
