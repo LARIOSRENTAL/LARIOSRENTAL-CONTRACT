@@ -260,6 +260,26 @@ document.addEventListener('click',function(ev){
   ev.preventDefault();ev.stopImmediatePropagation();alert('El contrato no se puede generar de nuevo porque el vehículo ya ha sido recogido.');
  }
 },true);
+// Keep the editor's initial values separate from the record refreshed by the tablet.
+let alreadyDoneBaseline=null;
+function rememberAlreadyDoneForm(id){
+  alreadyDoneBaseline={id:String(id),values:payload('draft')};
+}
+function snapshotAlreadyDoneChanges(id){
+  const key=String(id||''),section=$('reservation'),form=$('reservationForm');
+  if(!key||key!==String(window.LariosCurrentContractId||'')||key!==alreadyDoneBaseline?.id
+     ||!section||section.classList.contains('hidden')||form?.dataset.contractStatus!=='draft'){
+    throw Error('Vuelve a abrir la reserva antes de marcar el contrato como realizado.');
+  }
+  const changes={},before=alreadyDoneBaseline.values,after=payload('draft');
+  for(const [name,value] of Object.entries(after)){
+    // This action does not capture card details or replace an existing consent timestamp.
+    if(['id','status','card_expiry','terms_accepted_at'].includes(name))continue;
+    if(JSON.stringify(value)!==JSON.stringify(before[name]))changes[name]=value;
+  }
+  if(changes.terms_accepted===true)changes.terms_accepted_at=after.terms_accepted_at;
+  return changes;
+}
 function emitReservationOpened(x){try{document.dispatchEvent(new CustomEvent('larios:reservation-opened',{detail:{id:x.id,record:x}}))}catch(e){console.warn('Reservation opened event',e)}}
 function openEditorAtTop(id){
  const reset=()=>{
@@ -316,7 +336,7 @@ async function edit(id){
   }
   if(cached){
     try{
-      fill(cached);opened=true;emitReservationOpened(cached);openEditorAtTop(key);
+      fill(cached);opened=true;emitReservationOpened(cached);rememberAlreadyDoneForm(key);openEditorAtTop(key);
       try{window.LariosInteractionFix?.run?.()}catch(_){}
     }catch(e){
       console.error('No se pudo abrir la reserva desde la agenda',e);
@@ -343,7 +363,7 @@ async function edit(id){
       // The agenda record already contains the editable fields. Rehydrate only
       // when the database has a newer version, avoiding a second form rebuild.
       const newer=!opened||!cached||String(chosen.updated_at||'')!==String(cached.updated_at||'');
-      if(newer){fill(chosen);emitReservationOpened(chosen);openEditorAtTop(key)}
+      if(newer){fill(chosen);emitReservationOpened(chosen);rememberAlreadyDoneForm(key);openEditorAtTop(key)}
       try{window.LariosInteractionFix?.run?.()}catch(_){}
     }catch(e){
       if(seq!==editOpenSeq||String(window.LariosCurrentContractId||'')!==key)return;
@@ -400,6 +420,6 @@ if(agendaEditRoot){
   agendaEditRoot.addEventListener('pointerup',handleAgendaEditActivation,true);
   agendaEditRoot.addEventListener('click',handleAgendaEditActivation,true);
 }
-return {openNew,closeQuick,example,createQuick,close,save,loadAgenda,edit,printContract,cancelReservation,collected,reservationDate,getAgendaSnapshot:agendaSnapshot,agendaLocation,agendaPlace,returnLocationNeedsAttention,__coreEdit:edit,__coreVersion:'20260918-stable1'};
+return {openNew,closeQuick,example,createQuick,close,save,loadAgenda,edit,printContract,cancelReservation,collected,reservationDate,getAgendaSnapshot:agendaSnapshot,snapshotAlreadyDoneChanges,agendaLocation,agendaPlace,returnLocationNeedsAttention,__coreEdit:edit,__coreVersion:'20260918-stable1'};
 })();
 
