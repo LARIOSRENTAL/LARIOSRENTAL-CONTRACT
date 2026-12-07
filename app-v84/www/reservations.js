@@ -43,7 +43,7 @@ function isCollaboratorPlace(value){
 function localDate(d){const p=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Madrid',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(d);return p.find(x=>x.type==='year').value+'-'+p.find(x=>x.type==='month').value+'-'+p.find(x=>x.type==='day').value}
 function selectedAgendaDate(){return $('agendaDate')?.value||localDate(new Date())}
 function reservationDate(time){const now=new Date(),parts=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Madrid',hour:'2-digit',minute:'2-digit',hour12:false}).format(now).split(':');const nowM=+parts[0]*60 + +parts[1],q=String(time||'00:00').split(':');const target=+q[0]*60 + +q[1];const d=new Date(now.getTime()+(target<nowM?86400000:0));return localDate(d)}
-function val(id){return ($(id)?.value||'').trim()}function checked(id){return !!$(id)?.checked}
+function val(id){return String($(id)?.value??'').trim()}function checked(id){return !!$(id)?.checked}
 const lrExtraDefs={additional_driver:{label:'Conductor adicional',daily:5,max:null},child_seat:{label:'Sillita',daily:6,max:40},carplay:{label:'CarPlay',daily:6,max:40},gps:{label:'GPS',daily:6,max:40},booster:{label:'Elevador',daily:5,max:25},gloves:{label:'Guantes',daily:5,max:25},bike_seat:{label:'Sillita bici',daily:5,max:25},phone_holder:{label:'Soporte móvil',daily:5,max:25},helmet:{label:'Casco',daily:5,max:25}};
 function selectedExtrasPayload(){const out=[],days=Math.max(1,Number(val('rental_days')||1)||1);for(const [key,d] of Object.entries(lrExtraDefs)){const box=$('v2_'+key)||$('fx_'+key)||$('extra_'+key);if(!box?.checked)continue;const qtyEl=$('v2_'+key+'_qty')||$('fx_'+key+'_qty')||$('extra_'+key+'_qty'),priceEl=$('v2_'+key+'_price')||$('fx_'+key+'_price')||$('extra_'+key+'_price'),qty=Math.max(1,Number(qtyEl?.value||1)||1),automatic=Math.min(days*d.daily,d.max==null?Infinity:d.max),unit=priceEl&&String(priceEl.value||'').trim()!==''?(Number(String(priceEl.value).replace(',','.'))||automatic):automatic;out.push({key,label:d.label,qty,unit,total:qty*unit,daily:d.daily,max:d.max,manual:priceEl?.dataset.manualPrice==='1'})}for(const n of [1,2]){const label=val('v2_custom'+n+'_name');if(!label)continue;const qty=Math.max(1,Number(val('v2_custom'+n+'_qty')||1)||1),unit=Number(String(val('v2_custom'+n+'_price')||0).replace(',','.'))||0;out.push({key:'custom'+n,label,qty,unit,total:qty*unit,daily:0,max:null,manual:true})}return out}
 function addDays(iso,days){const p=String(iso).split('-').map(Number),d=new Date(Date.UTC(p[0],p[1]-1,p[2]));d.setUTCDate(d.getUTCDate()+Math.max(1,Number(days)||1));return d.toISOString().slice(0,10)}
@@ -260,6 +260,26 @@ document.addEventListener('click',function(ev){
   ev.preventDefault();ev.stopImmediatePropagation();alert('El contrato no se puede generar de nuevo porque el vehículo ya ha sido recogido.');
  }
 },true);
+// Keep the editor's initial values separate from the record refreshed by the tablet.
+let alreadyDoneBaseline=null;
+function rememberAlreadyDoneForm(id){
+  alreadyDoneBaseline={id:String(id),values:payload('draft')};
+}
+function snapshotAlreadyDoneChanges(id){
+  const key=String(id||''),section=$('reservation'),form=$('reservationForm');
+  if(!key||key!==String(window.LariosCurrentContractId||'')||key!==alreadyDoneBaseline?.id
+     ||!section||section.classList.contains('hidden')||form?.dataset.contractStatus!=='draft'){
+    throw Error('Vuelve a abrir la reserva antes de marcar el contrato como realizado.');
+  }
+  const changes={},before=alreadyDoneBaseline.values,after=payload('draft');
+  for(const [name,value] of Object.entries(after)){
+    // This action does not capture card details or replace an existing consent timestamp.
+    if(['id','status','card_expiry','terms_accepted_at'].includes(name))continue;
+    if(JSON.stringify(value)!==JSON.stringify(before[name]))changes[name]=value;
+  }
+  if(changes.terms_accepted===true)changes.terms_accepted_at=after.terms_accepted_at;
+  return changes;
+}
 function emitReservationOpened(x){try{document.dispatchEvent(new CustomEvent('larios:reservation-opened',{detail:{id:x.id,record:x}}))}catch(e){console.warn('Reservation opened event',e)}}
 function openEditorAtTop(id){
  const reset=()=>{
@@ -316,7 +336,7 @@ async function edit(id){
   }
   if(cached){
     try{
-      fill(cached);opened=true;emitReservationOpened(cached);openEditorAtTop(key);
+      fill(cached);opened=true;emitReservationOpened(cached);rememberAlreadyDoneForm(key);openEditorAtTop(key);
       try{window.LariosInteractionFix?.run?.()}catch(_){}
     }catch(e){
       console.error('No se pudo abrir la reserva desde la agenda',e);
@@ -343,7 +363,7 @@ async function edit(id){
       // The agenda record already contains the editable fields. Rehydrate only
       // when the database has a newer version, avoiding a second form rebuild.
       const newer=!opened||!cached||String(chosen.updated_at||'')!==String(cached.updated_at||'');
-      if(newer){fill(chosen);emitReservationOpened(chosen);openEditorAtTop(key)}
+      if(newer){fill(chosen);emitReservationOpened(chosen);rememberAlreadyDoneForm(key);openEditorAtTop(key)}
       try{window.LariosInteractionFix?.run?.()}catch(_){}
     }catch(e){
       if(seq!==editOpenSeq||String(window.LariosCurrentContractId||'')!==key)return;
@@ -400,6 +420,6 @@ if(agendaEditRoot){
   agendaEditRoot.addEventListener('pointerup',handleAgendaEditActivation,true);
   agendaEditRoot.addEventListener('click',handleAgendaEditActivation,true);
 }
-return {openNew,closeQuick,example,createQuick,close,save,loadAgenda,edit,printContract,cancelReservation,collected,reservationDate,getAgendaSnapshot:agendaSnapshot,agendaLocation,agendaPlace,returnLocationNeedsAttention,__coreEdit:edit,__coreVersion:'20260918-stable1'};
+return {openNew,closeQuick,example,createQuick,close,save,loadAgenda,edit,printContract,cancelReservation,collected,reservationDate,getAgendaSnapshot:agendaSnapshot,snapshotAlreadyDoneChanges,agendaLocation,agendaPlace,returnLocationNeedsAttention,__coreEdit:edit,__coreVersion:'20260918-stable1'};
 })();
 

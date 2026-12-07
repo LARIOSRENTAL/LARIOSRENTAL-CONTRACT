@@ -115,16 +115,28 @@ async function markDone(id){
  if(!target)return alert('No hay una reserva abierta.');
  const button=$('lrAlreadyDoneEditor');if(button?.disabled)return;const originalLabel=button?.textContent||'Contrato ya realizado';if(button){button.disabled=true;button.textContent='Guardando contrato…';button.setAttribute('aria-busy','true');}
  try{
-  // This action only flags the existing record. It must not validate or save
-  // the PDF form, whose customer and card fields are not required here.
+  // Capture before the await so a refresh cannot replace what the operator typed.
+  const snapshot=window.LariosReservations?.snapshotAlreadyDoneChanges;
+  if(typeof snapshot!=='function')throw Error('Actualiza la aplicación y vuelve a intentarlo.');
+  const changes=snapshot(target);
   const fresh=await rpc('app_contract_record',{p_contract_id:target});
-  if(!fresh?.id)throw Error('No se encontró la reserva.');
-  const p={...(fresh||{}),id:target,status:'confirmed',contract_already_done:true,contract_done_source:'manual_or_renthub',payment_status:'paid',pending_payment_amount:0,return_payment_status:'clear',return_payment_due:0,return_finance_alert:null};
-  const confirmed=await rpc('app_save_contract',{p_payload:window.LariosWebBooking?.preservePayload(p)||p});
+  if(!fresh?.id||String(fresh.id)!==String(target))throw Error('No se encontró la reserva.');
+  if(fresh.status!=='draft')throw Error('La reserva ya no está en borrador. Actualiza la agenda.');
+  if(String(window.LariosCurrentContractId||'')!==String(target))throw Error('La reserva abierta ha cambiado.');
+  // The backend writes the edited fields and the state in the same transaction.
+  // Leave the stored payment state, amount already paid and any pending charges intact.
+  const p={...fresh,...changes,id:target,status:'confirmed',contract_already_done:true,contract_done_source:'manual_or_renthub'};
+  const priceEdited=Object.prototype.hasOwnProperty.call(changes,'rental_price')||Object.prototype.hasOwnProperty.call(changes,'total');
+  const outgoing=priceEdited?(window.LariosWebBooking?.preservePayload(p)||p):p;
+  const confirmed=await rpc('app_save_contract',{p_payload:outgoing});
   if(!confirmed?.id||confirmed.status!=='confirmed')throw Error('No se pudo confirmar el contrato como ya realizado.');
+  if(String(window.LariosCurrentContractId||'')!==String(target)){
+    await window.LariosReservations?.loadAgenda?.();
+    return;
+  }
   record=null;recordId='';sessionStorage.removeItem('lr_resume_contract');sessionStorage.removeItem('lr_force_resume_contract');
   $('lrAlreadyDoneEditor')?.remove();
-  window.LariosReservations?.close?.();
+  await window.LariosReservations?.close?.();
   const activeDate=$('agendaDate')?.value||confirmed.pickup_date||'';
   if($('agendaDate')&&!$('agendaDate').value&&activeDate)$('agendaDate').value=activeDate;
   decorateAgenda();
