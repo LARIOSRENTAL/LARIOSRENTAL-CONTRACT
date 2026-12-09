@@ -178,4 +178,101 @@ MODELO: ¢3
 FUEL: GASOLINA-UNLEADED`, {});
 assert.equal(fuzzyKeyMatch.registration, '8487MVJ');
 
-console.log('OK parser V6: permisos español, británico y europeo.');
+const spanishWithNoisyBadge = `A
+MODELL DER EUROPÄISCHEN UNION
+PERMISO DE CONDUCCIÓN
+REINO DE
+ESPAÑA
+1. EJEMPLO
+2. LUCIA
+3. 20-08-1983 AUSTRIA
+4a. 01-12-2025
+4b. 03-12-2035
+5. 12345678-Z`;
+assert.equal(parseWeb(spanishWithNoisyBadge).country, 'ESPAÑA');
+assert.equal(parseWeb(spanishWithNoisyBadge.replace('REINO DE\nESPAÑA\n', '')).country, 'ESPAÑA');
+const unknownIssuer = `A
+MODELL DER EUROPÄISCHEN UNION
+1. EJEMPLO
+2. LUCIA
+3. 20-08-1983 AUSTRIA
+4a. 01-12-2025
+4b. 03-12-2035
+5. 12345678`;
+assert.equal(parseWeb(unknownIssuer).country, undefined);
+assert.equal(parseWeb('FÜHRERSCHEIN\nMODELL DER EUROPÄISCHEN UNION\n1. MUSTER').country, undefined);
+
+async function applyWebScan(text, group, nationality, target = 'main'){
+  const elements = new Map();
+  function element(id){
+    if (!elements.has(id)) elements.set(id, {
+      value: '',
+      events: [],
+      classList: { add(){}, remove(){} },
+      dispatchEvent(event){ this.events.push(event.type); },
+    });
+    return elements.get(id);
+  }
+  element('vehicle_group').value = group;
+  element('customer_nationality').value = nationality;
+  const window = {
+    location: { href: 'https://example.test/' },
+    Tesseract: { createWorker: async () => ({
+      setParameters: async () => {},
+      recognize: async () => ({ data: { text } }),
+    }) },
+  };
+  vm.runInNewContext(source, {
+    window,
+    document: {
+      getElementById: element,
+      querySelector: () => null,
+      createElement: () => ({
+        getContext: () => ({
+          fillRect(){},
+          drawImage(){},
+          getImageData: () => ({ data: new Uint8ClampedArray(4) }),
+          putImageData(){},
+        }),
+      }),
+    },
+    URL,
+    setTimeout,
+    clearTimeout,
+    createImageBitmap: async () => ({ width: 100, height: 65 }),
+    Event,
+    console: { log(){} },
+  });
+  const scanner = window.LariosScanner;
+  scanner.open('identity', target);
+  // Supply an image while the OCR worker provides text with controlled recognition errors.
+  await scanner.selected({ files: [new Blob(['test image'])] });
+  assert.equal(element('scanApply').disabled, false);
+  element('scanApply').onclick();
+  return element;
+}
+
+async function verifyApply(){
+  for (const group of ['', 'B', '125CC']){
+    const field = await applyWebScan(spanishWithNoisyBadge, group, '');
+    assert.equal(field('license_issued_by').value, 'ESPAÑA');
+    assert.equal(field('customer_nationality').value, 'ESPAÑA');
+    assert.deepEqual(field('customer_nationality').events, ['input', 'change']);
+  }
+  const confirmed = await applyWebScan(spanishWithNoisyBadge, 'B', 'FRANCIA');
+  assert.equal(confirmed('license_issued_by').value, 'ESPAÑA');
+  assert.equal(confirmed('customer_nationality').value, 'FRANCIA');
+  const bicycle = await applyWebScan(spanishWithNoisyBadge, 'E-BIKE', '');
+  assert.equal(bicycle('customer_nationality').value, '');
+  const additional = await applyWebScan(spanishWithNoisyBadge, 'B', 'FRANCIA', 'additional');
+  assert.equal(additional('additional_license_issued_by').value, 'ESPAÑA');
+  assert.equal(additional('customer_nationality').value, 'FRANCIA');
+  const unknown = await applyWebScan(unknownIssuer, 'B', '');
+  assert.equal(unknown('license_issued_by').value, '');
+  assert.equal(unknown('customer_nationality').value, '');
+  console.log('OK parser V6 y aplicación web del país emisor y la nacionalidad.');
+}
+verifyApply().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});
