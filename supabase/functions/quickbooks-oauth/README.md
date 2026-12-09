@@ -1,0 +1,15 @@
+# QuickBooks Online OAuth
+
+La rama prepara el flujo para probarlo primero en Intuit Sandbox. Las páginas usan la sesión de Larios Rental Pro en el mismo origen. El servidor comprueba el rol de administrador y la lista específica de usuarios financieros. El callback valida una sesión de diez minutos que se consume de forma atómica y exige la cookie del navegador que inició el flujo.
+
+## Configuración de sandbox
+
+- Alojar las dos páginas y su JavaScript bajo el mismo origen que la aplicación publicada. El script debe apuntar a la función del entorno elegido. Usar cuentas de pruebas cuando el entorno sea aislado.
+- Desplegar `quickbooks-oauth` con verificación de JWT de pasarela desactivada para permitir el callback y el formulario de Intuit. Las acciones de administración comprueban el token en Supabase Auth. Registrar en Intuit la URL HTTPS exacta de `/functions/v1/quickbooks-oauth/callback`.
+- Si aún solo se dispone del proyecto de producción, solicitar aprobación antes de activar la prueba allí. Aislar el acceso a QuickBooks con credenciales de Intuit Sandbox. Un proyecto Supabase de pruebas separado requiere el esquema equivalente y un frontend configurado para dicho proyecto.
+- Configurar como secretos de Edge Function `QB_ENVIRONMENT=sandbox`, `QB_CLIENT_ID`, `QB_CLIENT_SECRET`, `QB_REDIRECT_URI`, `QB_APP_URL` (URL completa de la página de conexión), `QB_ADMIN_USER_IDS` (UUID separados por comas), `QB_TOKEN_KEY` (32 bytes aleatorios codificados en base64url) y `QB_DATABASE_URL`. Opcionalmente fijar `QB_EXPECTED_REALM` al identificador de la empresa sandbox.
+- El usuario Postgres de `QB_DATABASE_URL` debe ser exclusivo para esta función, con TLS y credenciales generadas fuera del repositorio. Conceder `USAGE` en `finance_internal`, `SELECT, INSERT, UPDATE` en sesiones OAuth y conexiones, `INSERT` en la tabla de auditoría y `USAGE` en su secuencia. Crear políticas RLS para ese rol en las tres tablas según esos permisos. No añadir el esquema a la API de datos. Probar los permisos efectivos del rol antes del despliegue. Mantener la clave de cifrado en custodia, con rotación planificada.
+- Comprobar el origen, el retorno de Intuit y sus cookies en un navegador real. Probar consentimiento válido, cancelación, callback manipulado, reutilización de estado, consulta de empresa, caducidad y renovación, reconexión y revocación. Verificar los eventos de la tabla de auditoría sin leer el contenido de los tokens. La comprobación de empresa solo hace un GET a QuickBooks.
+- Si se despliega una edición de producción, usar configuración y secretos de producción y fijar `QB_EXPECTED_REALM`. Separar el sandbox y producción. Verificar las URLs de conexión y desconexión publicadas y los requisitos de Intuit antes de habilitar el acceso en producción.
+
+El permiso de contabilidad de Intuit no es granular para lectura. Este código permite intercambiar, renovar y revocar tokens, y únicamente consulta `CompanyInfo` mediante GET en la API contable. Las tareas de extracción y de Supabase Cron se activarán tras validar la conexión y sus permisos.
