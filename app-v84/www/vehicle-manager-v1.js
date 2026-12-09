@@ -2,7 +2,7 @@
 'use strict';
 // Older launchers could request this module after index.html already ran it.
 // Preserve the controller that owns the existing panel and its row listeners.
-if(window.LariosVehicleManager||document.getElementById('lrVehiclePanel'))return;
+if(window.LariosVehicleManager)return;
 const $=id=>document.getElementById(id);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let vehicles=[],archivedVehicles=[],contracts=[],installed=false,editing=null,loadFlight=null,archiveFlight=null,occupancyAvailable=false,previousOverflow='',archiveMode=false,savingVehicle=false;
@@ -386,7 +386,7 @@ function filter(){applyFilters()}
 
 function install(){
   if(installed)return;installed=true;
-  const p=document.createElement('section');p.id='lrVehiclePanel';p.className='lrVehiclePanel hidden';p.innerHTML='<div class="lrVmShell"><header><button onclick="LariosVehicleManager.close()">←</button><div><b>Panel de vehículos</b><span>Disponibilidad en tiempo real según contratos</span></div><button onclick="LariosVehicleManager.reload()">Actualizar</button></header><div id="lrVehicleBody"></div></div>';document.body.appendChild(p);
+  let p=document.getElementById('lrVehiclePanel');if(!p){p=document.createElement('section');p.id='lrVehiclePanel';p.className='lrVehiclePanel hidden';p.innerHTML='<div class="lrVmShell"><header><button onclick="LariosVehicleManager.close()">←</button><div><b>Panel de vehículos</b><span>Disponibilidad en tiempo real según contratos</span></div><button onclick="LariosVehicleManager.reload()">Actualizar</button></header><div id="lrVehicleBody"></div></div>';document.body.appendChild(p)}
   // Keep the legacy inline target so the header shortcut can still find it.
   document.addEventListener('click',e=>{
     const button=e.target?.closest?.('#home button.card');
