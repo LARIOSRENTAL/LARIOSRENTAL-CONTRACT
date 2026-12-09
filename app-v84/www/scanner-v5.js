@@ -54,30 +54,35 @@ function findNumbered(lines,label){
 function findInlineNumbered(lines,label){const marker=numberMarker(label,false);for(const line of lines){const hit=marker.exec(line.text);if(hit)return clean(line.text.slice(hit.index+hit[0].length))}return''}
 function findLabel(lines,labels){for(let i=0;i<lines.length;i++){const line=upper(lines[i].text);for(const lab of labels){const L=upper(lab),p=line.indexOf(L);if(p>=0){const tail=clean(lines[i].text.slice(p+lab.length).replace(/^\s*[:#º°./-]+\s*/,''));if(tail)return tail;if(lines[i+1])return lines[i+1].text}}}return''}
 function licenceAfterLabel(lines){for(let i=0;i<lines.length;i++){if(!/LICEN[CS](?:IA|E)/i.test(lines[i].text))continue;for(let j=i;j<lines.length&&j<=i+3;j++){const candidates=String(lines[j].text||'').match(/[A-Z0-9][A-Z0-9.\/-]{4,24}/gi)||[];for(const candidate of candidates){if(/LICEN[CS]|NACIONAL|CONDUCIR/i.test(candidate))continue;const value=goodLicence(candidate);if(value)return value}}}return''}
-function countryFrom(text){
- const lines=String(text||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase()
+function countryFrom(text,allowBadge=true){
+ const rawLines=String(text||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'')
   .split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
+ const lines=rawLines.map(line=>line.toUpperCase());
  const firstField=lines.findIndex(line=>/^1\s*[.):]/.test(line));
  const headerLines=lines.slice(0,firstField<0?6:firstField);
  const header=headerLines.join(' ');
  if(/\bREINO\s+DE\s+ESPANA\b/.test(header))return 'ESPAÑA';
- if(/\bBUNDESREPUBLIK\b|\bGERMANY\b/.test(header))return 'ALEMANIA';
+ if(/\bBUNDESREPUBLIK\b|\bGERMANY\b|\bFUHRERSCHEIN\b.*\bDEUTSCHLAND\b/.test(header))return 'ALEMANIA';
  if(/\bHRVATSKA\b|\bCROATIA\b|\bHRVATSKI\b/.test(header))return 'CROACIA';
  if(/\bBELGIE\b|\bBELGIEN\b|\bBELGIUM\b|\bBELGIQUE\b/.test(header))return 'BÉLGICA';
  if(/\bNEDERLAND\b|\bNETHERLANDS\b/.test(header))return 'PAÍSES BAJOS';
  if(/\bRZECZPOSPOLITA POLSKA\b|\bPRAWO JAZDY\b|\bPOLSKA\b|\bPOLAND\b/.test(header))return 'POLONIA';
- if(/\bUK DRIVING LICEN[CS]E\b|\bUNITED KINGDOM\b/.test(header))return 'REINO UNIDO';
+ if(/\bU\s*K DRIVING LICEN[CS]E\b|\bUNITED KINGDOM\b/.test(header))return 'REINO UNIDO';
  if(/\bOSTERREICH\b|\bAUSTRIA\b/.test(header))return 'AUSTRIA';
  if(/\bREPUBLIQUE FRANCAISE\b/.test(header))return 'FRANCIA';
  if(/\bREPUBBLICA ITALIANA\b/.test(header))return 'ITALIA';
  const all=lines.join('\n');
+ if(/\bSVERIGE\b/.test(header)||/\b4\s*C[.):]?\s*TRANSPORTSTYRELSEN\b/.test(all))return 'SUECIA';
+ if(/\bPERMIS DE CONDUIRE\b/.test(header)&&/^4\s*A[.):]?[^\n]*\b[4A]\s*C[.):]?\s*GENK\b/m.test(all))return 'BÉLGICA';
+ if(/\bTLAXCALA\b/.test(header)&&/\b(?:CURP|MEXICANA|VENCIMIENTO)\b/.test(all))return 'MÉXICO';
  if(/\bLICENCIA NACIONAL DE CONDUCIR\b|\bREPUBLICA ARGENTINA\b|\bBUENOS AIRES\b/.test(all))return 'ARGENTINA';
  if(/\b4C[.)]?\s*(?:DGT\b|DIRECCION GENERAL DE TRAFICO\b)/.test(all)||
     (/\bPERMISO\s+DE\s+CONDUCCION\b/.test(header)&&/^5\s*[.)]?\s*(?:\d{8}|[XYZ]\d{7})[ -]?[A-Z]\b/m.test(all)))return 'ESPAÑA';
  if(/\b4C[.)]?\s*DVLA\b/.test(all))return 'REINO UNIDO';
  if(/\b4C[.)]?\s*BH\s+MODLING\b/.test(all))return 'AUSTRIA';
+ if(!allowBadge)return '';
  const codes={A:'AUSTRIA',B:'BÉLGICA',BG:'BULGARIA',CH:'SUIZA',CY:'CHIPRE',CZ:'REPÚBLICA CHECA',D:'ALEMANIA',DK:'DINAMARCA',E:'ESPAÑA',EST:'ESTONIA',F:'FRANCIA',FIN:'FINLANDIA',GR:'GRECIA',H:'HUNGRÍA',HR:'CROACIA',I:'ITALIA',IRL:'IRLANDA',L:'LUXEMBURGO',LT:'LITUANIA',LV:'LETONIA',M:'MALTA',N:'NORUEGA',NL:'PAÍSES BAJOS',P:'PORTUGAL',PL:'POLONIA',RO:'RUMANÍA',S:'SUECIA',SK:'ESLOVAQUIA',SLO:'ESLOVENIA',UK:'REINO UNIDO'};
- const badges=new Set(headerLines.filter(line=>/^[A-Z]{1,3}$/.test(line)&&codes[line]));
+ const badges=new Set(rawLines.slice(0,headerLines.length).filter(line=>/^[A-Z]{1,3}$/.test(line)&&codes[line]));
  if(badges.size!==1)return '';
  const [badge]=badges;
  // The EU model text is multilingual. An isolated A also needs a matching title.
@@ -201,13 +206,45 @@ async function webOCR(file,run){
   catch(error){delete engines[language];worker.terminate().catch(()=>{});throw error}
  }
  if(run!==scanRun)return null;
- progress('Leyendo permiso…');const first=await recognize('3'),parsedFirst=checkPermitDates(parseWebIdentity(first));let parsed=parsedFirst,text=first;
+ progress('Leyendo permiso…');
+ const first=await recognize('3');
+ let parsed=checkPermitDates(parseWebIdentity(first)),text=first;
  if(run!==scanRun)return null;
- async function mergeReading(reading){if(!reading)return;const other=parseWebIdentity(reading);let merged={...other,...parsed};if(parsed.country==='CANADÁ'||other.country==='CANADÁ'){if(parsed.country!=='CANADÁ')merged=other;else if(other.country==='CANADÁ')merged={...other,...parsed}}const licenceScore=value=>{const compact=String(value||'').replace(/[^A-Z0-9]/gi,'').toUpperCase();return (/^[A-Z]{1,6}\\d/.test(compact)?4:0)+(/^[A-Z]/.test(compact)?2:0)+Math.min(compact.length,20)/100};if(other.license&&licenceScore(other.license)>licenceScore(parsed.license))merged.license=other.license;parsed=merged;checkPermitDates(parsed);text=[text,reading].filter(Boolean).join('\\n\\n')}
- if(!completePermit(parsed)){progress('Comprobando otra segmentación…');await mergeReading(await recognize('11',canvases[0]))}
+ const explicitIssuers=new Set(),badges=new Set();
+ function resolveIssuer(reading,result){
+  const explicit=result.country==='CANADÁ'?result.country:countryFrom(reading,false);
+  if(explicit)explicitIssuers.add(explicit);
+  else if(result.country)badges.add(result.country);
+  const candidates=explicitIssuers.size?explicitIssuers:badges;
+  return candidates.size===1?[...candidates][0]:'';
+ }
+ resolveIssuer(first,parsed);
+ function mergeReading(reading){
+  if(!reading)return;
+  const other=parseWebIdentity(reading);
+  const country=resolveIssuer(reading,other);
+  let merged={...other,...parsed};
+  if(country==='CANADÁ'&&parsed.country!=='CANADÁ')merged=other;
+  const licenceScore=value=>{
+   const compact=String(value||'').replace(/[^A-Z0-9]/gi,'').toUpperCase();
+   return (/^[A-Z]{1,6}\d/.test(compact)?4:0)+(/^[A-Z]/.test(compact)?2:0)+Math.min(compact.length,20)/100;
+  };
+  if((country!=='CANADÁ'||other.country==='CANADÁ')&&other.license&&licenceScore(other.license)>licenceScore(merged.license))merged.license=other.license;
+  if(country)merged.country=country;
+  else delete merged.country;
+  parsed=checkPermitDates(merged);
+  text=[text,reading].filter(Boolean).join('\n\n');
+ }
+ if(!completePermit(parsed)||!explicitIssuers.size){
+  progress('Comprobando otra segmentación…');
+  mergeReading(await recognize('11',canvases[0]));
+ }
  if(run!==scanRun)return null;
  if(!completePermit(parsed)){for(let i=1;i<canvases.length&&!completePermit(parsed);i++){progress(i===1?'Mejorando contraste…':'Ampliando el permiso en la imagen…');for(const mode of ['6','11']){if(completePermit(parsed))break;await mergeReading(await recognize(mode,canvases[i]));if(run!==scanRun)return null}}}
- const result={text,parsed};if(run===scanRun&&key&&hasPermitData(parsed))lastWebRead={key,result};return result;
+ const confirmedIssuer=explicitIssuers.size===1;
+ const result={text,parsed,confirmedIssuer};
+ if(run===scanRun&&key&&(hasPermitData(parsed)||confirmedIssuer))lastWebRead={key,result};
+ return result;
 }
 async function readIdentity(file,nativeText,run){
  let result;
@@ -221,7 +258,7 @@ async function readIdentity(file,nativeText,run){
  }
  if(run!==scanRun||!result)return null;
  $('scanRaw').textContent=result.text;
- if(!hasPermitData(result.parsed)){
+ if(!hasPermitData(result.parsed)&&!result.confirmedIssuer){
   throw new Error('No se pudieron identificar campos del permiso. Prueba con una foto más cercana y sin reflejos');
  }
  return result.parsed;

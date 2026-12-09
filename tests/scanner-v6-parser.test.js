@@ -201,6 +201,12 @@ MODELL DER EUROPÄISCHEN UNION
 5. 12345678`;
 assert.equal(parseWeb(unknownIssuer).country, undefined);
 assert.equal(parseWeb('FÜHRERSCHEIN\nMODELL DER EUROPÄISCHEN UNION\n1. MUSTER').country, undefined);
+assert.equal(parseWeb('a\nFÜHRERSCHEIN BUNDESREPUBLK DEUTSCHLAND\n1. MUSTER').country, 'ALEMANIA');
+assert.equal(parseWeb('PERMIS DE CONDUIRE\n1. EXEMPLE\n4a. 23.01.2019 ac. Genk').country, 'BÉLGICA');
+assert.equal(parseWeb('1. EXEMPEL\n4a. 23.01.2019 4c. Transportstyrelsen').country, 'SUECIA');
+assert.equal(parseWeb('U K DRIVING LICENCE\n1. SAMPLE').country, 'REINO UNIDO');
+assert.equal(parseWeb('TLAXCALA\nCURP\nVENCIMIENTO').country, 'MÉXICO');
+
 
 async function applyWebScan(text, group, nationality, target = 'main'){
   const elements = new Map();
@@ -215,11 +221,13 @@ async function applyWebScan(text, group, nationality, target = 'main'){
   }
   element('vehicle_group').value = group;
   element('customer_nationality').value = nationality;
+  const readings = Array.isArray(text) ? text : [text];
+  let readingIndex = 0;
   const window = {
     location: { href: 'https://example.test/' },
     Tesseract: { createWorker: async () => ({
       setParameters: async () => {},
-      recognize: async () => ({ data: { text } }),
+      recognize: async () => ({ data: { text: readings[Math.min(readingIndex++, readings.length - 1)] } }),
     }) },
   };
   vm.runInNewContext(source, {
@@ -270,6 +278,15 @@ async function verifyApply(){
   const unknown = await applyWebScan(unknownIssuer, 'B', '');
   assert.equal(unknown('license_issued_by').value, '');
   assert.equal(unknown('customer_nationality').value, '');
+  const weakAustria = 'A\nFÜHRERSCHEIN' + unknownIssuer.slice(unknownIssuer.indexOf('\n1.'));
+  const fullerGermany = weakAustria.replace('FÜHRERSCHEIN', 'FÜHRERSCHEIN BUNDESREPUBLK DEUTSCHLAND');
+  const corrected = await applyWebScan([weakAustria, fullerGermany], 'B', '');
+  assert.equal(corrected('license_issued_by').value, 'ALEMANIA');
+  assert.equal(corrected('customer_nationality').value, 'ALEMANIA');
+  const mexico = await applyWebScan('TLAXCALA\nCURP\nVENCIMIENTO', 'B', '');
+  assert.equal(mexico('license_issued_by').value, 'MÉXICO');
+  assert.equal(mexico('customer_nationality').value, 'MÉXICO');
+  assert.equal(mexico('driving_license').value, '');
   console.log('OK parser V6 y aplicación web del país emisor y la nacionalidad.');
 }
 verifyApply().catch(error => {
