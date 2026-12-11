@@ -1,6 +1,8 @@
 "use strict";
 
-const endpoint = "https://yowwxoeubqduwiyubyru.supabase.co/functions/v1/quickbooks-oauth/";
+const supabaseUrl = "https://yowwxoeubqduwiyubyru.supabase.co";
+const publishableKey = "sb_publishable_6Y7kfR1-MYtfm9r1NldYRg_p1D4sx72";
+const endpoint = supabaseUrl + "/functions/v1/quickbooks-oauth/";
 const statusMessage = document.querySelector("#status");
 const messages = {
   connected: "QuickBooks ha respondido a una consulta de verificación.",
@@ -9,6 +11,7 @@ const messages = {
   error: "No se pudo completar la conexión. Consulta el registro de la integración.",
   reauthorization_required: "La autorización ha caducado. Vuelve a autorizar la conexión.",
   SIGN_IN_REQUIRED: "Inicia sesión en Larios Rental Pro y vuelve a esta página.",
+  AUTH_UNAVAILABLE: "No se pudo verificar la sesión con Supabase. Inténtalo de nuevo.",
   FINANCE_PERMISSION_REQUIRED: "Tu cuenta no tiene acceso a la administración financiera.",
   CONNECTION_BUSY: "Hay otra comprobación en curso. Inténtalo de nuevo en unos segundos.",
 };
@@ -23,26 +26,73 @@ if (result) {
   history.replaceState(null, "", landing.href);
 }
 
-async function action(route, button) {
-  const appPath = new URL(".", location.href).pathname;
-  const sessionKey = appPath.endsWith("/pruebas/") ? "lr_test_token" : "lr_token";
-  const token = localStorage.getItem(sessionKey);
-  if (!token) {
-    statusMessage.textContent = messages.SIGN_IN_REQUIRED;
-    return;
-  }
-  if (route === "disconnect" && !confirm("¿Quieres revocar el acceso de Larios Rental a esta conexión de QuickBooks?")) return;
-  button.disabled = true;
-  statusMessage.textContent = "Procesando…";
-  try {
-    const response = await fetch(endpoint + route, {
+const appPath = new URL(".", location.href).pathname;
+const sessionPrefix = appPath.endsWith("/pruebas/") ? "lr_test_" : "lr_";
+const accessKey = sessionPrefix + "token";
+const refreshKey = sessionPrefix + "refresh_token";
+const expiryKey = sessionPrefix + "expires_at";
+let actionRunning = false;
+
+async function renewSession(rejectedToken) {
+  const renew = async () => {
+    const currentToken = localStorage.getItem(accessKey);
+    if (currentToken && currentToken !== rejectedToken) return currentToken;
+    const refresh = localStorage.getItem(refreshKey);
+    if (!refresh) return null;
+    const response = await fetch(supabaseUrl + "/auth/v1/token?grant_type=refresh_token", {
       method: "POST",
-      headers: { Authorization: "Bearer " + token },
+      headers: { apikey: publishableKey, "Content-Type": "application/json" },
+      body: JSON.stringify({ refresh_token: refresh }),
       credentials: "omit",
       cache: "no-store",
       redirect: "error",
     });
     const data = await response.json();
+    if (localStorage.getItem(refreshKey) !== refresh ||
+        localStorage.getItem(accessKey) !== currentToken) {
+      return localStorage.getItem(accessKey);
+    }
+    if (!response.ok || !data.access_token || !data.refresh_token) return null;
+    localStorage.setItem(accessKey, data.access_token);
+    localStorage.setItem(refreshKey, data.refresh_token);
+    if (data.expires_at) localStorage.setItem(expiryKey, String(data.expires_at));
+    return data.access_token;
+  };
+
+  return navigator.locks ? navigator.locks.request("quickbooks-" + refreshKey, renew) : renew();
+}
+
+async function submitAction(route, token) {
+  const response = await fetch(endpoint + route, {
+    method: "POST",
+    headers: { Authorization: "Bearer " + token, apikey: publishableKey },
+    credentials: "omit",
+    cache: "no-store",
+    redirect: "error",
+  });
+  return { response, data: await response.json() };
+}
+
+async function action(route, button) {
+  if (actionRunning) return;
+  if (route === "disconnect" && !confirm("¿Quieres revocar el acceso de Larios Rental a esta conexión de QuickBooks?")) return;
+  actionRunning = true;
+  button.disabled = true;
+  statusMessage.textContent = "Procesando…";
+  try {
+    let token = localStorage.getItem(accessKey);
+    if (!token) token = await renewSession(null);
+    if (!token) {
+      statusMessage.textContent = messages.SIGN_IN_REQUIRED;
+      return;
+    }
+    let { response, data } = await submitAction(route, token);
+    if (response.status === 401 && data.error === "SIGN_IN_REQUIRED") {
+      const updatedToken = await renewSession(token);
+      if (updatedToken && updatedToken !== token) {
+        ({ response, data } = await submitAction(route, updatedToken));
+      }
+    }
     if (response.ok && route === "start") {
       const form = document.createElement("form");
       const ticket = document.createElement("input");
@@ -61,6 +111,7 @@ async function action(route, button) {
   } catch {
     statusMessage.textContent = messages.error;
   } finally {
+    actionRunning = false;
     button.disabled = false;
   }
 }
