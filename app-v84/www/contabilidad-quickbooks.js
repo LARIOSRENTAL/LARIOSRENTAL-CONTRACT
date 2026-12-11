@@ -24,7 +24,9 @@ if (result) {
 }
 
 async function action(route, button) {
-  const token = localStorage.getItem("lr_token");
+  const appPath = new URL(".", location.href).pathname;
+  const sessionKey = appPath.endsWith("/pruebas/") ? "lr_test_token" : "lr_token";
+  const token = localStorage.getItem(sessionKey);
   if (!token) {
     statusMessage.textContent = messages.SIGN_IN_REQUIRED;
     return;
