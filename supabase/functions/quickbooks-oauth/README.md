@@ -13,3 +13,7 @@ La rama prepara el flujo para probarlo primero en Intuit Sandbox. Las páginas u
 - Si se despliega una edición de producción, usar configuración y secretos de producción y fijar `QB_EXPECTED_REALM`. Separar el sandbox y producción. Verificar las URLs de conexión y desconexión publicadas y los requisitos de Intuit antes de habilitar el acceso en producción.
 
 El permiso de contabilidad de Intuit no es granular para lectura. Este código permite intercambiar, renovar y revocar tokens, y únicamente consulta `CompanyInfo` mediante GET en la API contable. Las tareas de extracción y de Supabase Cron se activarán tras validar la conexión y sus permisos.
+
+## Estado del Sandbox de Larios Rental
+
+El frontend de pruebas se publica en `/pruebas/contabilidad-conexion.html`. El Sandbox usa la conexión administrada por Supabase para abrir cada transacción y aplica inmediatamente `SET LOCAL ROLE larios_quickbooks_sandbox` antes de ejecutar SQL de la integración. Si el cambio de rol falla, la operación se cancela. Las políticas del rol limitan sesiones y conexiones al entorno de pruebas. El acceso a auditoría es solo de inserción. La clave AES se generó dentro de Vault y se obtiene por una función privada de acceso restringido a una clave concreta. La configuración de producción conserva el mecanismo de credenciales independiente indicado antes.

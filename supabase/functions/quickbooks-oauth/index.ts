@@ -39,12 +39,25 @@ function settings() {
 }
 type Settings = ReturnType<typeof settings>;
 
-function database() {
-  return pool ??= postgres(env("QB_DATABASE_URL"), {
+type Transaction = TransactionSql;
+
+async function withDatabase<T>(config: Settings, operation: (tx: Transaction) => Promise<T>): Promise<T> {
+  const sandbox = config.intuit.environment === "sandbox";
+  const connection = pool ??= postgres(env(sandbox ? "SUPABASE_DB_URL" : "QB_DATABASE_URL"), {
     ssl: "verify-full", prepare: false, max: 1, connect_timeout: 5, idle_timeout: 20,
   });
+  return await connection.begin(async (tx) => {
+    if (sandbox) await tx`set local role larios_quickbooks_sandbox`;
+    return await operation(tx);
+  }) as T;
 }
-type Transaction = TransactionSql;
+
+async function tokenKey(config: Settings, tx: Transaction) {
+  if (config.intuit.environment !== "sandbox") return await loadKey(env("QB_TOKEN_KEY"));
+  const [row] = await tx`select finance_internal.quickbooks_sandbox_key() as token_key`;
+  if (!row?.token_key) throw new OAuthError("CONFIGURATION_REQUIRED", 503);
+  return await loadKey(row.token_key);
+}
 
 const privateHeaders = {
   "Cache-Control": "no-store",
@@ -87,7 +100,7 @@ async function requireFinanceAdmin(req: Request) {
   return user.id as string;
 }
 
-async function audit(tx: Transaction | ReturnType<typeof database>, event: string, actor: string | null, realm: string | null, detail: string) {
+async function audit(tx: Transaction, event: string, actor: string | null, realm: string | null, detail: string) {
   await tx`
     insert into finance_internal.quickbooks_audit(event, actor_id, realm_id, detail)
     values (${event}, ${actor}, ${realm}, ${detail})
@@ -96,11 +109,10 @@ async function audit(tx: Transaction | ReturnType<typeof database>, event: strin
 
 async function createTicket(config: Settings, actor: string) {
   const ticket = randomToken();
-  const sql = database();
-  await sql`
+  await withDatabase(config, async (tx) => { await tx`
     insert into finance_internal.oauth_sessions(state_hash, initiated_by, expires_at, environment)
     values (${await digest("ticket:" + ticket)}, ${actor}, now() + interval '2 minutes', ${config.intuit.environment})
-  `;
+  `; });
   return { ticket };
 }
 
@@ -117,8 +129,7 @@ async function launch(req: Request, config: Settings) {
   const binding = randomToken();
   const ticketHash = await digest("ticket:" + ticket);
   const stateHash = await digest(`state:${state}:${binding}`);
-  const sql = database();
-  const rows = await sql`
+  const rows = await withDatabase(config, async (tx) => await tx`
     with valid_ticket as (
       update finance_internal.oauth_sessions set consumed_at = now()
       where state_hash = ${ticketHash} and environment = ${config.intuit.environment}
@@ -128,7 +139,7 @@ async function launch(req: Request, config: Settings) {
     insert into finance_internal.oauth_sessions(state_hash, initiated_by, expires_at, environment)
     select ${stateHash}, initiated_by, now() + ${oauthSessionSeconds} * interval '1 second', ${config.intuit.environment}
     from valid_ticket returning initiated_by
-  `;
+  `);
   if (!rows.length) throw new OAuthError("INVALID_OR_EXPIRED_TICKET", 403);
   return redirectTo(consentUrl(config.intuit, state), browserCookie(config, binding, oauthSessionSeconds));
 }
@@ -140,12 +151,11 @@ async function takeState(req: Request, config: Settings, params: URLSearchParams
   if (!state || !opaque.test(state) || !binding || !opaque.test(binding)) {
     throw new OAuthError("INVALID_STATE", 403);
   }
-  const sql = database();
-  const [session] = await sql`
+  const [session] = await withDatabase(config, async (tx) => await tx`
     update finance_internal.oauth_sessions set consumed_at = now()
     where state_hash = ${await digest(`state:${state}:${binding}`)} and environment = ${config.intuit.environment}
       and expires_at > now() and consumed_at is null returning initiated_by
-  `;
+  `);
   if (!session) throw new OAuthError("INVALID_STATE", 403);
   return session.initiated_by as string;
 }
@@ -187,17 +197,16 @@ async function callback(req: Request, config: Settings, params: URLSearchParams)
   let result = "error";
   try {
     actor = await takeState(req, config, params);
-    const sql = database();
     if (params.get("error")) {
-      await audit(sql, "consent_denied", actor, null, config.intuit.environment);
+      await withDatabase(config, (tx) => audit(tx, "consent_denied", actor, null, config.intuit.environment));
       result = "denied";
     } else {
       const realm = params.get("realmId");
       const code = params.get("code");
       if (!realm || !code || !realmId.test(realm) || code.length > 4096 ||
         (config.expectedRealm && config.expectedRealm !== realm)) throw new OAuthError("UNEXPECTED_COMPANY");
-      const key = await loadKey(env("QB_TOKEN_KEY"));
-      await sql.begin(async (tx) => {
+      await withDatabase(config, async (tx) => {
+        const key = await tokenKey(config, tx);
         await lockFinanceConnection(tx, config);
         const [existing] = await tx`
           select realm_id from finance_internal.quickbooks_connections
@@ -216,7 +225,7 @@ async function callback(req: Request, config: Settings, params: URLSearchParams)
   } catch (error) {
     const reason = error instanceof OAuthError ? error.code : "INTERNAL_ERROR";
     console.warn("quickbooks_callback", reason);
-    if (actor) await audit(database(), "callback_failed", actor, null, reason).catch(() => {});
+    if (actor) await withDatabase(config, (tx) => audit(tx, "callback_failed", actor, null, reason)).catch(() => {});
   }
   const landing = new URL(config.app);
   landing.searchParams.set("qb", result);
@@ -224,9 +233,8 @@ async function callback(req: Request, config: Settings, params: URLSearchParams)
 }
 
 async function connectionAction(config: Settings, actor: string, action: "test" | "disconnect") {
-  const sql = database();
-  const key = await loadKey(env("QB_TOKEN_KEY"));
-  const result = await sql.begin(async (tx) => {
+  const result = await withDatabase(config, async (tx) => {
+    const key = await tokenKey(config, tx);
     await lockFinanceConnection(tx, config);
     const [row] = await tx`
       select realm_id, status, access_token_ciphertext, refresh_token_ciphertext,
@@ -283,7 +291,7 @@ async function connectionAction(config: Settings, actor: string, action: "test" 
   });
   if (result.renewed) {
     await verifyCompany(config.intuit, result.renewed.realm, result.renewed.access);
-    await audit(sql, "company_read_verified", actor, result.renewed.realm, config.intuit.environment);
+    await withDatabase(config, (tx) => audit(tx, "company_read_verified", actor, result.renewed.realm, config.intuit.environment));
   }
   return { state: result.state };
 }
@@ -312,7 +320,7 @@ Deno.serve(async (req) => {
     return Response.json(payload, { headers });
   } catch (error) {
     const code = error instanceof OAuthError ? error.code : "INTERNAL_ERROR";
-    if (actor) await audit(database(), "operation_failed", actor, null, code).catch(() => {});
+    if (actor) await withDatabase(settings(), (tx) => audit(tx, "operation_failed", actor, null, code)).catch(() => {});
     console.warn("quickbooks_oauth", code);
     return Response.json({ error: code }, { status: error instanceof OAuthError ? error.status : 500, headers });
   }
