@@ -83,7 +83,7 @@ async function action(route, button) {
     let token = localStorage.getItem(accessKey);
     if (!token) token = await renewSession(null);
     if (!token) {
-      statusMessage.textContent = messages.SIGN_IN_REQUIRED;
+      showSignIn();
       return;
     }
     let { response, data } = await submitAction(route, token);
@@ -106,6 +106,10 @@ async function action(route, button) {
       form.submit();
       return;
     }
+    if (response.status === 401 && data.error === "SIGN_IN_REQUIRED") {
+      showSignIn();
+      return;
+    }
     const key = response.ok ? data.state : data.error;
     statusMessage.textContent = Object.hasOwn(messages, key) ? messages[key] : messages.error;
   } catch {
@@ -119,4 +123,59 @@ async function action(route, button) {
 for (const [id, route] of [["connect", "start"], ["test", "test"], ["disconnect", "disconnect"]]) {
   const button = document.getElementById(id);
   button?.addEventListener("click", () => action(route, button));
+}
+
+const signIn = document.getElementById("sandbox-sign-in");
+const signInButton = document.getElementById("sandbox-sign-in-button");
+const signInPanel = document.getElementById("sandbox-sign-in-panel");
+
+function showSignIn() {
+  statusMessage.textContent = signInPanel
+    ? "Introduce tu cuenta de Larios Rental Pro aquí para continuar."
+    : messages.SIGN_IN_REQUIRED;
+  if (signInPanel) signInPanel.open = true;
+}
+
+if (signIn && signInButton) {
+  signInButton.disabled = false;
+  signIn.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (actionRunning) return;
+    actionRunning = true;
+    const authorize = document.getElementById("connect");
+    const email = document.getElementById("sandbox-email");
+    const password = document.getElementById("sandbox-password");
+    signInButton.disabled = true;
+    statusMessage.textContent = "Verificando la cuenta de Larios Rental Pro…";
+    let signedIn = false;
+    try {
+      const response = await fetch(supabaseUrl + "/auth/v1/token?grant_type=password", {
+        method: "POST",
+        headers: { apikey: publishableKey, "Content-Type": "application/json" },
+        credentials: "omit",
+        cache: "no-store",
+        redirect: "error",
+        body: JSON.stringify({ email: email.value.trim(), password: password.value }),
+      });
+      const data = await response.json();
+      if (!response.ok || !data.access_token || !data.refresh_token) {
+        statusMessage.textContent = response.status === 400
+          ? "Larios Rental Pro no aceptó el acceso. Comprueba el correo y la contraseña de esa aplicación."
+          : "No se pudo iniciar sesión en Larios Rental Pro. Inténtalo en un momento.";
+        return;
+      }
+      localStorage.setItem(accessKey, data.access_token);
+      localStorage.setItem(refreshKey, data.refresh_token);
+      if (data.expires_at) localStorage.setItem(expiryKey, String(data.expires_at));
+      signInPanel.open = false;
+      signedIn = true;
+    } catch {
+      statusMessage.textContent = "No se pudo comunicar con Larios Rental Pro. Inténtalo de nuevo.";
+    } finally {
+      password.value = "";
+      signInButton.disabled = false;
+      actionRunning = false;
+    }
+    if (signedIn && authorize) await action("start", authorize);
+  });
 }
