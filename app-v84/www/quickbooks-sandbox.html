@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>Conexión QuickBooks | Larios Rental</title>
+  <script defer src="quickbooks-sandbox-access.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Conexión QuickBooks</h1>
+    <p>Acceso de administración financiera de Larios Rental. QuickBooks se utiliza para consultar datos contables.</p>
+    <details id="sandbox-sign-in-panel">
+      <summary>Iniciar sesión aquí con Larios Rental Pro</summary>
+      <form id="sandbox-sign-in" method="post">
+        <p><label>Correo de Larios Rental Pro <input id="sandbox-email" type="email" autocomplete="username" required></label></p>
+        <p><label>Contraseña de Larios Rental Pro <input id="sandbox-password" type="password" autocomplete="current-password" required></label></p>
+        <button id="sandbox-sign-in-button" type="submit" disabled>Iniciar sesión y abrir Intuit</button>
+      </form>
+    </details>
+    <p id="status" role="status" aria-live="polite"></p>
+    <button id="connect" type="button">Autorizar en Intuit</button>
+    <button id="test" type="button">Comprobar conexión</button>
+    <p><a href="contabilidad-desconexion.html">Desconectar QuickBooks</a></p>
+  </main>
+</body>
+</html>
