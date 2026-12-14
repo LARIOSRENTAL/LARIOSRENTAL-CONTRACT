@@ -1,0 +1,50 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const source = name => fs.readFileSync(path.join(__dirname,'../app-v84/www',name),'utf8');
+
+(async () => {
+  const panelSource=source('contract-panel-v1.js');
+  const index=source('index.html');
+  assert(index.includes('data-contract-panel="1"'));
+  assert(index.indexOf('data-contract-panel="1"') < index.indexOf('src="contract-lifecycle-v6.js'));
+  assert.match(index, /\['Agenda',\(\)=>/);
+  const el=hidden=>{
+    const names=new Set(hidden?['hidden']:[]);
+    return {classList:{add:k=>names.add(k),remove:k=>names.delete(k),contains:k=>names.has(k)},scrollIntoView(){}};
+  };
+  const dom={lrContractPanel:el(true),home:el(false),list:el(true),login:el(true),reservation:el(true)};
+  let admin=true,loads=0,mounts=0;
+  const body={style:{overflow:'original'}};
+  const ctx=vm.createContext({$:(id)=>dom[id],admin:()=>admin,install:()=>mounts++,load:async()=>{loads++},document:{body},render(){},panelMode:''});
+  vm.runInContext(panelSource.slice(panelSource.indexOf('function open(mode='),panelSource.indexOf('function filter()')),ctx);
+  assert.equal(ctx.open(),true);
+  assert.equal(mounts,1);
+  assert.equal(loads,1);
+  assert.equal(dom.home.classList.contains('hidden'),true);
+  assert.equal(dom.lrContractPanel.classList.contains('hidden'),false);
+  assert.equal(body.style.overflow,'original','does not lock body scroll');
+  ctx.close();
+  assert.equal(dom.home.classList.contains('hidden'),false);
+  assert.equal(dom.lrContractPanel.classList.contains('hidden'),true);
+  dom.reservation.classList.remove('hidden');
+  dom.home.classList.add('hidden');
+  ctx.close();
+  assert.equal(dom.home.classList.contains('hidden'),true,'closing an already hidden panel does not change screen');
+  admin=false;
+  assert.equal(ctx.open(),false);
+  assert.equal(loads,1,'no admin data requested for employees');
+
+  const pending=new Map(),paint=[];
+  const dataContext=vm.createContext({selectedAgendaDate:()=>'',rpc:(_,a)=>new Promise((resolve,reject)=>pending.set(a.p_date,{resolve,reject})),loadCollaboratorPlaces:async()=>[],renderAgenda:date=>paint.push([date,dataContext.cache]),$:()=>({}),cache:[],currentAgendaDate:null});
+  const script=source('reservations.js');
+  vm.runInContext(script.slice(script.indexOf('let agendaLoadVersion='),script.indexOf('function when(')),dataContext);
+  const old=dataContext.loadAgenda('2026-12-14');
+  const recent=dataContext.loadAgenda('2026-12-15');
+  pending.get('2026-12-15').resolve(['new']);await recent;
+  pending.get('2026-12-14').resolve(['old']);await old;
+  assert.deepEqual(paint,[['2026-12-15',['new']]]);
+  assert.match(source('contract-lifecycle-v6.js'),/if\(stripePendingBadge\.textContent!==label\)/,'same payment badge must not mutate on refresh');
+  console.log('Agenda and Contract navigation: stack, permissions, scroll and stale-date checks passed');
+})().catch(err=>{console.error(err);process.exitCode=1});
