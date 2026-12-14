@@ -7,7 +7,9 @@ const source = name => fs.readFileSync(path.join(__dirname,'../app-v84/www',name
 (async () => {
   const panelSource=source('contract-panel-v1.js');
   const index=source('index.html');
-  assert(index.includes('data-contract-panel="1"'));
+  assert.equal((index.match(/data-contract-panel="1"/g)||[]).length,1);
+  assert(index.indexOf('data-contract-panel="1"') < index.indexOf('src="final-authority.js'));
+  assert.match(panelSource,/if\(window\.LariosContractPanel\)return/);
   assert(index.indexOf('data-contract-panel="1"') < index.indexOf('src="contract-lifecycle-v6.js'));
   assert.match(index, /\['Agenda',\(\)=>/);
   const el=hidden=>{

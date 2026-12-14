@@ -1,5 +1,6 @@
 (function(){
 'use strict';
+if(window.LariosContractPanel)return;
 const $=id=>document.getElementById(id);let installed=false,bulkRunning=false,contracts=[],logs=[],serverStatus={configured:false,activation_pending:true,cache:{resources:[]}},panelTotal=0,panelQuery='',panelFrom='',panelTo='',panelMode='contracts',pageSize=60,searchTimer=null,loadingPage=false,searchVersion=0;
 function headers(){return{apikey:cfg.supabasePublishableKey,Authorization:'Bearer '+token,'Content-Type':'application/json'}}
 async function sessionFetch(url,options={},retry=true){const r=await fetch(url,options);if(retry&&(r.status===401||r.status===403)&&typeof window.refreshSession==='function'&&await window.refreshSession())return sessionFetch(url,{...options,headers:{...(options.headers||{}),Authorization:'Bearer '+token}},false);return r}
