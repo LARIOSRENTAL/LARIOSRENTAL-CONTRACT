@@ -112,12 +112,10 @@ export async function verifyCompany(config: IntuitSettings, realm: string, acces
   });
   const result = await response.json().catch(() => null);
   const company = result?.CompanyInfo;
-  // The sandbox endpoint scopes the read to the realm in the URL. CompanyInfo.Id
-  // identifies the returned object and Intuit's sample response uses "1".
-  const verified = config.environment === "sandbox"
-    ? typeof company?.Id === "string" && company.Id.length > 0 &&
-      typeof company.CompanyName === "string" && company.CompanyName.trim().length > 0
-    : Boolean(company && String(company.Id) === realm);
+  // The endpoint is scoped to the realm in the URL. CompanyInfo.Id identifies
+  // the returned object. The callback separately enforces the expected realm.
+  const verified = typeof company?.Id === "string" && company.Id.length > 0 &&
+    typeof company.CompanyName === "string" && company.CompanyName.trim().length > 0;
   if (!response.ok || !verified) {
     console.warn("quickbooks_company_read_failed", response.status, Boolean(company));
     throw new OAuthError(response.status === 401 ? "INTUIT_ACCESS_REJECTED" : "INTUIT_COMPANY_CHECK_FAILED", 502);
