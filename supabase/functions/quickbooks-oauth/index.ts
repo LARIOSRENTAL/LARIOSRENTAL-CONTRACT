@@ -1,3 +1,4 @@
+import { readSandboxInvoices } from "./invoices.ts";
 import * as postgresModule from "npm:postgres@3.4.7";
 import type { Options, Sql, TransactionSql } from "npm:postgres@3.4.7";
 import {
@@ -232,7 +233,11 @@ async function callback(req: Request, config: Settings, params: URLSearchParams)
   return redirectTo(landing.href, browserCookie(config, "", 0));
 }
 
-async function connectionAction(config: Settings, actor: string, action: "test" | "disconnect") {
+async function connectionAction(
+  config: Settings, actor: string | null, action: "test" | "disconnect",
+  read = verifyCompany,
+) {
+  const readEvent = read === verifyCompany ? "company_read_verified" : "sandbox_invoice_read_verified";
   const result = await withDatabase(config, async (tx) => {
     const key = await tokenKey(config, tx);
     await lockFinanceConnection(tx, config);
@@ -264,8 +269,8 @@ async function connectionAction(config: Settings, actor: string, action: "test" 
     if (!row.access_expiring) {
       access = await unseal(key, row.access_token_ciphertext, context + ":access");
       try {
-        await verifyCompany(config.intuit, realm, access);
-        await audit(tx, "company_read_verified", actor, realm, config.intuit.environment);
+        await read(config.intuit, realm, access);
+        await audit(tx, readEvent, actor, realm, config.intuit.environment);
         return { state: "connected" };
       } catch (error) {
         if (!(error instanceof OAuthError) || error.code !== "INTUIT_ACCESS_REJECTED") throw error;
@@ -290,10 +295,108 @@ async function connectionAction(config: Settings, actor: string, action: "test" 
     return { state: "reauthorization_required" };
   });
   if (result.renewed) {
-    await verifyCompany(config.intuit, result.renewed.realm, result.renewed.access);
-    await withDatabase(config, (tx) => audit(tx, "company_read_verified", actor, result.renewed.realm, config.intuit.environment));
+    await read(config.intuit, result.renewed.realm, result.renewed.access);
+    await withDatabase(config, (tx) => audit(tx, readEvent, actor, result.renewed.realm, config.intuit.environment));
   }
   return { state: result.state };
+}
+
+async function importSandboxInvoices(req: Request, config: Settings) {
+  if (config.intuit.environment !== "sandbox") throw new OAuthError("ROUTE_NOT_FOUND", 404);
+  const ticket = req.headers.get("X-QB-Import-Ticket");
+  if (!ticket || !/^[a-f0-9]{64}$/.test(ticket)) throw new OAuthError("INVALID_IMPORT_TICKET", 403);
+  const ticketHash = await digest("sandbox-invoices:" + ticket);
+  const [run] = await withDatabase(config, (tx) => tx`
+    update finance_internal.quickbooks_sandbox_invoice_runs
+    set status = 'running', started_at = now()
+    where ticket_hash = ${ticketHash} and status = 'pending' and expires_at > now()
+    returning id
+  `);
+  if (!run) throw new OAuthError("INVALID_IMPORT_TICKET", 403);
+
+  try {
+    let batch: { realm: string; invoices: Awaited<ReturnType<typeof readSandboxInvoices>> } | undefined;
+    const connection = await connectionAction(config, null, "test", async (_intuit, realm, access) => {
+      batch = { realm, invoices: await readSandboxInvoices(realm, access) };
+    });
+    if (connection.state !== "connected" || !batch) throw new OAuthError("SANDBOX_CONNECTION_REQUIRED", 409);
+    const { realm, invoices } = batch;
+    await withDatabase(config, async (tx) => {
+      await lockFinanceConnection(tx, config);
+      const [current] = await tx`
+        select 1 from finance_internal.quickbooks_connections
+        where environment = 'sandbox' and status = 'connected' and realm_id = ${realm}
+      `;
+      if (!current) throw new OAuthError("SANDBOX_CONNECTION_REQUIRED", 409);
+      const [changes] = await tx`
+        with incoming as (
+          select * from jsonb_to_recordset(${tx.json(invoices)}::jsonb) as invoice(
+            invoice_id text, document_number text, transaction_date date, currency text,
+            total_amount numeric, open_balance numeric
+          )
+        ), existing as (
+          select count(*)::int as count
+          from incoming join finance_internal.quickbooks_sandbox_invoices stored
+            on stored.realm_id = ${realm} and stored.invoice_id = incoming.invoice_id
+        ), saved as (
+          insert into finance_internal.quickbooks_sandbox_invoices as stored
+            (realm_id, invoice_id, document_number, transaction_date, currency, total_amount, open_balance)
+          select ${realm}, invoice_id, document_number, transaction_date, currency, total_amount, open_balance from incoming
+          on conflict (realm_id, invoice_id) do update set document_number = excluded.document_number,
+            transaction_date = excluded.transaction_date, currency = excluded.currency,
+            total_amount = excluded.total_amount, open_balance = excluded.open_balance
+          where (stored.document_number, stored.transaction_date, stored.currency, stored.total_amount, stored.open_balance)
+            is distinct from (excluded.document_number, excluded.transaction_date, excluded.currency, excluded.total_amount, excluded.open_balance)
+          returning invoice_id
+        )
+        select (select count from existing) as existing_count, (select count(*)::int from saved) as changed_count
+      `;
+      const [check] = await tx`
+        with comparison as (
+          select source.currency, source.total_amount, source.open_balance,
+            stored.total_amount as saved_total, stored.open_balance as saved_balance,
+            (source.currency, source.total_amount, source.open_balance) is distinct from
+              (stored.currency, stored.total_amount, stored.open_balance) as mismatch
+          from jsonb_to_recordset(${tx.json(invoices)}::jsonb) as source(
+            invoice_id text, currency text, total_amount numeric, open_balance numeric
+          )
+          left join finance_internal.quickbooks_sandbox_invoices stored
+            on stored.realm_id = ${realm} and stored.invoice_id = source.invoice_id
+        ), totals as (
+          select currency, count(*)::int as records, count(*) filter (where mismatch)::int as mismatches,
+            sum(total_amount)::text as quickbooks_total, sum(saved_total)::text as supabase_total,
+            sum(open_balance)::text as quickbooks_open, sum(saved_balance)::text as supabase_open
+          from comparison group by currency
+        )
+        select coalesce((select sum(mismatches) from totals), 0)::int as mismatches,
+          (select jsonb_agg(to_jsonb(totals) order by currency) from totals) as totals,
+          (select count(*)::int from finance_internal.quickbooks_sandbox_invoices where realm_id = ${realm}) as stored_count
+      `;
+      if (check.mismatches !== 0) throw new OAuthError("SANDBOX_INVOICE_AMOUNT_MISMATCH", 502);
+      const inserted = invoices.length - changes.existing_count;
+      await tx`
+        update finance_internal.quickbooks_sandbox_invoice_runs
+        set status = 'completed', completed_at = now(), result = ${tx.json({
+          fetched: invoices.length, inserted, updated: changes.changed_count - inserted,
+          stored: check.stored_count, mismatches: check.mismatches, totals: check.totals,
+        })}
+        where id = ${run.id}
+      `;
+    });
+    return { state: "completed" };
+  } catch (error) {
+    const code = error instanceof OAuthError ? error.code : "INTERNAL_ERROR";
+    if (!(error instanceof OAuthError)) {
+      const sqlstate = (error as { code?: string })?.code;
+      if (sqlstate && /^[0-9A-Z]{5}$/.test(sqlstate)) console.warn("quickbooks_invoice_import_sqlstate", sqlstate);
+    }
+    await withDatabase(config, (tx) => tx`
+      update finance_internal.quickbooks_sandbox_invoice_runs
+      set status = 'failed', completed_at = now(), error_code = ${code}
+      where id = ${run.id}
+    `);
+    throw error;
+  }
 }
 
 Deno.serve(async (req) => {
@@ -309,6 +412,9 @@ Deno.serve(async (req) => {
     }
     if (route === "callback" && req.method === "GET") return await callback(req, config, url.searchParams);
     if (route === "launch" && req.method === "POST") return await launch(req, config);
+    if (route === "import-sandbox-invoices" && req.method === "POST") {
+      return Response.json(await importSandboxInvoices(req, config), { headers });
+    }
     if (req.method !== "POST" || !["start", "test", "disconnect"].includes(route ?? "")) {
       throw new OAuthError("ROUTE_NOT_FOUND", 404);
     }
