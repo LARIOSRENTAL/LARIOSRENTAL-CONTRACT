@@ -17,3 +17,35 @@ El permiso de contabilidad de Intuit no es granular para lectura. Este código p
 ## Estado del Sandbox de Larios Rental
 
 El frontend de pruebas se publica en `/pruebas/contabilidad-conexion.html`. El Sandbox usa la conexión administrada por Supabase para abrir cada transacción y aplica inmediatamente `SET LOCAL ROLE larios_quickbooks_sandbox` antes de ejecutar SQL de la integración. Si el cambio de rol falla, la operación se cancela. Las políticas del rol limitan sesiones y conexiones al entorno de pruebas. El acceso a auditoría es solo de inserción. La clave AES se generó dentro de Vault y se obtiene por una función privada de acceso restringido a una clave concreta. La configuración de producción conserva el mecanismo de credenciales independiente indicado antes.
+
+## Importación de facturas de sandbox
+
+La función consulta hasta diez facturas por identificador con la API de contabilidad de QuickBooks. Guarda identificador, número de documento, fecha, moneda, importe total y saldo pendiente. La clave primaria combina el identificador de empresa y el de factura. Cada ejecución compara moneda, importe y saldo por factura antes de guardar. Una repetición guarda solo altas o cambios.
+
+Para iniciar una ejecución desde Supabase, el operador de base de datos puede usar esta consulta. El permiso de un solo uso caduca en dos minutos y la consulta devuelve únicamente los identificadores de ejecución y de solicitud.
+
+```sql
+with ticket as materialized (
+  select replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '') as value
+), run as (
+  insert into finance_internal.quickbooks_sandbox_invoice_runs(ticket_hash)
+  select rtrim(translate(encode(sha256(convert_to('sandbox-invoices:' || value, 'UTF8')), 'base64'), '+/', '-_'), '=') from ticket
+  returning id
+)
+select run.id as run_id, net.http_post(
+  url := 'https://yowwxoeubqduwiyubyru.supabase.co/functions/v1/quickbooks-oauth/import-sandbox-invoices',
+  headers := jsonb_build_object('Content-Type','application/json','X-QB-Import-Ticket',ticket.value),
+  body := '{}'::jsonb, timeout_milliseconds := 25000
+) as request_id from run cross join ticket;
+```
+
+Consulta el resultado después de que termine el trabajo.
+
+```sql
+select id, status, result, error_code
+from finance_internal.quickbooks_sandbox_invoice_runs
+order by requested_at desc
+limit 2;
+```
+
+El resultado incluye altas, cambios, filas guardadas y totales de origen y destino por moneda. La cuenta de empresa real se habilita mediante otro flujo. La importación aquí se ejecuta bajo demanda.
