@@ -67,4 +67,22 @@ assert.equal(itinerary.reservation_detail,'Seat Ibiza · Modelo C');
 const centro=fields.clean('9:00 g a 1 dia m Centto 218',{pickup_location:'m Centto',reservation_detail:'218'});
 assert.match(centro.agency,/Centro HOTEL/);
 assert.doesNotMatch(centro.pickup_location,/9:00/);
+
+const bellavista=parse('10:00 Peugeot 208 bellavista 2 días +34 600 000 001 Ana');
+assert.equal(bellavista.vehicle_group,'C');
+assert.equal(bellavista.agency,'CHINITAS BELLAVISTA JAVIER CAPARROS');
+assert.equal(bellavista.pickup_location,'bellavista');
+assert.equal(bellavista.return_location,'bellavista');
+
+const petitRoom=fields.clean('10:00 Kia Picanto Petit Palace Plaza Málaga 305 2 días',{pickup_location:'Petit Palace Plaza Málaga 305',return_location:'Petit Palace Plaza Málaga 305',customer_name:'Pendiente',reservation_detail:'305'});
+assert.equal(petitRoom.vehicle_group,'B');
+assert.equal(petitRoom.reservation_detail,'305');
+
+for(const [message,group] of [
+ ['Toyota Aygo', 'A'],['Kia Picanto','B'],['Peugeot 208','C'],['Seat Ibiza','C'],['Seat Leon','D'],
+ ['Skoda Scala','F'],['Volkswagen Passat','G'],['Nissan Qashqai','G'],['Opel Vivaro','H'],
+ ['Volkswagen Touran','I'],['Dacia Jogger','I'],['Renault Clio','J'],['Skoda Fabia','J'],
+ ['Citroen C4','K'],['Mini Cooper Cabrio','L'],['Mercedes-Benz CLA 220','Q'],
+ ['Yamaha Neos 50cc','50cc'],['Peugeot Tweet 125cc','125cc'],['bicicleta','BICICLETA'],['e-bike','E-BIKE']
+])assert.equal(fields.tariffGroup(message)?.group,group,message);
 console.log('WhatsApp quick reservation fields: ok');

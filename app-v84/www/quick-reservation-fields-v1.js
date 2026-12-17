@@ -6,6 +6,7 @@ const aliases={"m centto":"9","m centtro":"9","mlga centto":"9","malaga centto":
 const normalize=s=>String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim().replace(/\s+/g,' ');
 const phones=/\+\d[\d\s\u00a0().-]{6,}\d|(?<!\d)[679]\d{8}(?!\d)/g;
 const special=[
+ {name:'CHINITAS BELLAVISTA JAVIER CAPARROS',re:/\b(?:chinitas\s+(?:boutique\s+)?bellavista|javier\s+caparr[oó]s|bellavista)\b/i},
  {name:'HOTEL BRO',re:/\b(?:hotel\s+)?bro\b/i},
  {name:'Cristine Bedfor Guest Houses Málaga',re:/\bcristin(?:e|a)\s+bedfor(?:d)?\b/i},
  {name:'CITY EXPERT',re:/\b(?:cister\s*city\s*expert|city\s*expert|cister\s*city|cister)\b/i,branch:/\b(?:cister|calle granada|m[aá]laga estaci[oó]n autobuses|estaci[oó]n autobuses|muelle heredia)\b/i},
@@ -30,6 +31,42 @@ function partner(raw){
  return all[0]||null;
 }
 function stripPhone(s){return String(s||'').replace(phones,' ').replace(/(?:\s*[/,;]\s*)+(?=\s|$)/g,' ').replace(/\s+/g,' ').trim()}
+function tariffGroup(raw){
+ const t=' '+normalize(raw)+' ';
+ const defs=[
+  ['A','TOYOTA AYGO',/\baygo\b/],
+  ['B','KIA PICANTO',/\bpicanto\b/],
+  ['C','PEUGEOT 208',/\b(?:peugeot\s+)?208\b/],
+  ['C','SEAT IBIZA',/\bibiza\b/],
+  ['D','SEAT LEON',/\bleon\b/],
+  ['F','SKODA SCALA',/\bscala\b/],
+  ['G','VOLKSWAGEN PASSAT',/\bpassat\b/],
+  ['G','NISSAN QASHQAI',/\bqashqai\b/],
+  ['H','OPEL VIVARO',/\bvivaro\b/],
+  ['I','VOLKSWAGEN TOURAN',/\btouran\b/],
+  ['I','DACIA JOGGER',/\bjogger\b/],
+  ['J','RENAULT CLIO AUT.',/\bclio\b/],
+  ['J','SKODA FABIA',/\bfabia\b/],
+  ['K','CITROEN C4 AUT.',/\bc4\b/],
+  ['L','MINI COOPER CABRIO',/\bmini\s+cooper(?:\s+cabrio)?\b|\bcooper\s+cabrio\b/],
+  ['Q','MERCEDES-BENZ CLA 220',/\bcla\s*220\b/],
+  ['50cc','YAMAHA NEOS 50CC',/\byamaha\s+neos(?:\s+50\s*cc)?\b/],
+  ['125cc','PEUGEOT TWEET 125CC',/\bpeugeot\s+tweet(?:\s+125\s*cc)?\b|\btweet\s+125\s*cc\b/],
+  ['E-BIKE','E-BIKE',/\be[ -]?bike\b/],
+  ['BICICLETA','BICICLETA',/\bbicicleta\b/]
+ ];
+ const found=defs.find(([, ,re])=>re.test(t));
+ return found?{group:found[0],model:found[1]}:null;
+}
+function stripTariffModel(raw){
+ return String(raw||'')
+  .replace(/\b(?:toyota\s+)?aygo\b|\b(?:kia\s+)?picanto\b|\b(?:peugeot\s+)?208\b|\b(?:seat\s+)?ibiza\b|\b(?:seat\s+)?leon\b/ig,' ')
+  .replace(/\b(?:skoda\s+)?scala\b|\b(?:volkswagen\s+)?passat\b|\b(?:nissan\s+)?qashqai\b|\b(?:opel\s+)?vivaro\b/ig,' ')
+  .replace(/\b(?:volkswagen\s+)?touran\b|\b(?:dacia\s+)?jogger\b|\b(?:renault\s+)?clio(?:\s+aut\.?)?\b|\b(?:skoda\s+)?fabia\b/ig,' ')
+  .replace(/\b(?:citroen\s+)?c4(?:\s+aut\.?)?\b|\bmini\s+cooper(?:\s+cabrio)?\b|\bcooper\s+cabrio\b|\b(?:mercedes(?:-benz)?\s+)?cla\s*220\b/ig,' ')
+  .replace(/\byamaha\s+neos(?:\s+50\s*cc)?\b|\b(?:peugeot\s+)?tweet(?:\s+125\s*cc)?\b/ig,' ')
+  .replace(/\s+/g,' ').trim();
+}
 function nameAfterPhone(raw,collaborator){
  const matches=[...String(raw||'').matchAll(phones)];if(!matches.length)return'';
  const last=matches[matches.length-1],tail=raw.slice(last.index+last[0].length).trim().replace(/^[/,;\s]+/,'');
@@ -77,6 +114,7 @@ function clean(raw,p){
  if(!customer||customer==='Pendiente')customer='Pendiente Larios Rental';
  const verbose=/(?:^|\n)\s*(?:direcci[oó]n de entrega|entrega en)\s*:/i.test(source);
  let location=verbose?stripPhone(p.pickup_location):compactLocation(source,p);
+ location=stripTariffModel(location);
  if(person)location=location.replace(person,' ').trim();
  if(customer!=='Pendiente Larios Rental')location=location.replace(new RegExp('(?:^|\\s)'+customer.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(?=\\s|$)','i'),' ').trim();
  if(collaborator){
@@ -102,11 +140,13 @@ function clean(raw,p){
    p.pickup_location=trip.pickupLocation;p.return_location=trip.returnLocation;
    p.rental_days=String(Math.max(1,Math.round((end-start)/86400000)));
    if(trip.group&&!p.vehicle_group)p.vehicle_group=trip.group;
-   p.reservation_detail=[trip.model,trip.group?'Modelo '+trip.group:''].filter(Boolean).join(' · ');
+   p.reservation_detail=[p.reservation_detail,trip.model,trip.group?'Modelo '+trip.group:''].filter(Boolean).join(' · ');
  }
+ const tariff=tariffGroup(source);
+ if(tariff){p.vehicle_group=tariff.group;p.vehicle_model_hint=tariff.model}
  phones.lastIndex=0;if(phones.test(String(p.reservation_detail||'')))p.reservation_detail='';
  return p;
 }
-root.LariosQuickFields={clean,partner,stripPhone,itinerary};
+root.LariosQuickFields={clean,partner,stripPhone,itinerary,tariffGroup};
 if(typeof module!=='undefined')module.exports=root.LariosQuickFields;
 })(typeof window!=='undefined'?window:globalThis);
