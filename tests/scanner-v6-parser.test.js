@@ -264,6 +264,7 @@ async function applyWebScan(text, group, nationality, target = 'main'){
       recognize: async () => {
         const reading = readings[Math.min(readingIndex++, readings.length - 1)];
         if (reading instanceof Error) throw reading;
+        if (reading === null) return new Promise(() => {});
         return { data: { text: reading } };
       },
       terminate: async () => {},
@@ -331,7 +332,13 @@ async function verifyApply(){
   assert.equal(french('customer_nationality').value, 'FRANCIA');
   assert.equal(french('driving_license').value, '23AB45678');
   assert.equal(french('license_expiry').value, '2030-01-12');
-  assert.equal(french('customer_name').value, '');
+  assert.equal(french('customer_name').value, 'CLEMENT DUPONT');
+  const markedFrench = frenchVisual.replace('1. DUPONT','1. ADUPONTS');
+  const agreedFrench = await applyWebScan([
+    markedFrench.replace('2. CLEMENT','2. ACLEMENT PAUL'),
+    markedFrench.replace('1. ADUPONTS','| ADUPONTS |').replace('2. CLEMENT','2. CLEMENT PAULS')+'\n'+frenchOptical,
+  ], 'B', '');
+  assert.equal(agreedFrench('customer_name').value, 'CLEMENT PAUL DUPONT');
   const noisy = await applyWebScan(frenchVisual + '\n' + corruptedOptical, 'B', '');
   assert.equal(noisy('driving_license').value, '');
   assert.equal(noisy('license_issued_by').value, '');
@@ -353,6 +360,11 @@ async function verifyApply(){
   assert.equal(partial('license_issued_by').value, 'ESTADOS UNIDOS');
   assert.equal(partial('driving_license').value, 'R123-4567-8901');
   assert.equal(partial('license_expiry').value, '');
+  const started = Date.now();
+  const bounded = await applyWebScan(['ILLINOIS\nDRIVER LICENSE\n4d LIC NO: R123-4567-8901', null], 'B', '');
+  assert.ok(Date.now()-started < 8100, 'Un OCR bloqueado no debe retrasar la lectura más de ocho segundos');
+  assert.equal(bounded('driving_license').value, 'R123-4567-8901');
+  assert.equal(bounded('license_expiry').value, '');
   console.log('OK parser V6 y aplicación web del país emisor y la nacionalidad.');
 }
 verifyApply().catch(error => {

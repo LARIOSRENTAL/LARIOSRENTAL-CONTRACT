@@ -113,31 +113,37 @@ function loadScript(){
  }
  return engineScript;
 }
-function withOCRTimeout(promise,message){
+function withOCRTimeout(promise,message,milliseconds=20000){
  let timer;
  return Promise.race([promise,new Promise((_,reject)=>{
-  timer=setTimeout(()=>reject(new Error(message)),20000);
+  timer=setTimeout(()=>reject(new Error(message)),Math.max(0,milliseconds));
  })]).finally(()=>clearTimeout(timer));
 }
+const engineStarts=new Map();
 async function getEngine(language='spa+eng'){
  if(engines[language])return engines[language];
- await loadScript();
- if(!window.Tesseract)throw new Error('El motor OCR no se cargó');
- const starting=window.Tesseract.createWorker(language,1,{
-  workerPath:ocrAsset('worker.min.js'),
-  corePath:ocrAsset(''),
-  langPath:ocrAsset(''),
-  workerBlobURL:false,
-  // Route worker failures through the bounded waits below, including on Safari.
-  errorHandler:()=>{}
- });
- try{
-  engines[language]=await withOCRTimeout(starting,'El motor OCR local tardó demasiado en iniciarse');
-  return engines[language];
- }catch(error){
-  starting.then(worker=>worker.terminate()).catch(()=>{});
-  throw error;
+ if(!engineStarts.has(language)){
+  const loading=(async()=>{
+   await loadScript();
+   if(!window.Tesseract)throw new Error('El motor OCR no se cargó');
+   const starting=window.Tesseract.createWorker(language,1,{
+    workerPath:ocrAsset('worker.min.js'),
+    corePath:ocrAsset(''),
+    langPath:ocrAsset(''),
+    workerBlobURL:false,
+    errorHandler:()=>{}
+   });
+   try{
+    engines[language]=await withOCRTimeout(starting,'El motor OCR local tardó demasiado en iniciarse');
+    return engines[language];
+   }catch(error){
+    starting.then(worker=>worker.terminate()).catch(()=>{});
+    throw error;
+   }
+  })().finally(()=>engineStarts.delete(language));
+  engineStarts.set(language,loading);
  }
+ return engineStarts.get(language);
 }
 async function openPermitImage(file){
  try{return await createImageBitmap(file)}catch{
@@ -259,16 +265,44 @@ function parseIllinoisLicence(text){
  return result;
 }
 
+function frenchGivenNames(readings,surname){
+ const variants=new Set();
+ for(const reading of readings){
+  const lines=rawLines(reading.split(/\r?\n/).map(line=>({text:line,score:1})));
+  const given=goodName(findNumbered(lines,'2'));
+  if(!given)continue;
+  const printed=goodName(findNumbered(lines,'1')).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase();
+  if(printed===surname)return given;
+  // Only compare labelled readings whose visible surname agrees with the checked optical line
+  // apart from up to one stray character on either edge.
+  const givenLine=lines.findIndex(line=>numberMarker('2',false).test(line.text));
+  const nearby=givenLine<0?'':joined(lines.slice(Math.max(0,givenLine-2),givenLine));
+  const tokens=nearby.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().match(/[A-Z]+/g)||[];
+  if([printed,...tokens].some(token=>{
+   const offset=token.indexOf(surname);
+   return offset>=0&&offset<=1&&token.length-offset-surname.length<=1;
+  }))variants.add(given);
+ }
+ const names=[...variants].map(value=>value.split(' '));
+ if(names.length<2||names.some(words=>words.length!==names[0].length))return '';
+ const agreed=[];
+ for(let i=0;i<names[0].length;i++){
+  const alternatives=[...new Set(names.map(words=>words[i]))].sort((a,b)=>a.length-b.length);
+  const preferred=alternatives[0];
+  const compatible=alternatives.every(word=>word===preferred||
+   (preferred.length>=4&&word.length===preferred.length+1&&(word.startsWith(preferred)||word.endsWith(preferred))));
+  if(!compatible)return '';
+  agreed.push(preferred);
+ }
+ return agreed.join(' ');
+}
 function parseWebIdentity(text,optical=readFrenchOpticalLine(text)){
  if(isIllinoisLicence(text))return parseIllinoisLicence(text);
  if(isNewJerseyLicence(text))return parseNewJerseyLicence(text);
  if(optical){
   const fields=parseIdentityText(text,false);
-  const lines=rawLines(text.split(/\r?\n/).map(line=>({text:line,score:1})));
-  const surname=goodName(findNumbered(lines,'1')).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase();
-  const given=goodName(findNumbered(lines,'2'));
-  // When OCR adds marks to the printed surname, the adjacent given name may be affected too.
-  if(given&&surname===optical.surname)fields.name=given+' '+optical.surname;
+  const given=frenchGivenNames([text],optical.surname);
+  if(given)fields.name=given+' '+optical.surname;
   else delete fields.name;
   return {...fields,country:'FRANCIA',license:optical.license,expiry:optical.expiry};
  }
@@ -319,24 +353,36 @@ function checkPermitDates(result){
 function completePermit(result){
  return permitFields.every(key=>result[key])&&(result.country!=='CANADÁ'||Boolean(result.address));
 }
-async function webOCR(file,run){
+const permitScanBudget=7500;
+const permitTimeoutMessage='La lectura superó el tiempo disponible';
+async function webOCR(file,run,deadline){
+ const remaining=()=>deadline-Date.now();
  const progress=message=>{if(run===scanRun)state(message)};
- const digest=window.crypto?.subtle&&await window.crypto.subtle.digest('SHA-256',await file.arrayBuffer());
+ const digest=window.crypto?.subtle&&await withOCRTimeout(file.arrayBuffer().then(buffer=>window.crypto.subtle.digest('SHA-256',buffer)),permitTimeoutMessage,remaining());
  const key=digest&&Array.from(new Uint8Array(digest)).join(',');
  if(key&&key===lastWebRead?.key)return lastWebRead.result;
  if(run!==scanRun)return null;
+ if(remaining()<=0)throw new Error(permitTimeoutMessage);
  progress('Preparando el permiso…');
  const language='eng+spa';
- const [image,worker]=await Promise.all([openPermitImage(file),getEngine(language)]);
+ const opening=openPermitImage(file);
+ let image,worker;
+ try{
+  [image,worker]=await withOCRTimeout(Promise.all([opening,getEngine(language)]),permitTimeoutMessage,remaining());
+ }catch(error){
+  opening.then(value=>value.close?.()).catch(()=>{});
+  throw error;
+ }
  const explicitIssuers=new Set(),opticalReadings=new Map(),readings=[];
- let verifiedFrenchName='';
  let stateLicence=null;
  let parsed={};
  let recognitionStopped=false;
  async function recognize(pageMode,canvas){
   try{
-   await withOCRTimeout(worker.setParameters({tessedit_pageseg_mode:pageMode,user_defined_dpi:'300'}),'El lector tardó demasiado en prepararse');
-   const reading=await withOCRTimeout(worker.recognize(canvas),'La lectura del permiso tardó demasiado');
+   if(remaining()<=0)throw new Error(permitTimeoutMessage);
+   await withOCRTimeout(worker.setParameters({tessedit_pageseg_mode:pageMode,user_defined_dpi:'300'}),permitTimeoutMessage,remaining());
+   if(remaining()<=0)throw new Error(permitTimeoutMessage);
+   const reading=await withOCRTimeout(worker.recognize(canvas),permitTimeoutMessage,remaining());
    return String(reading?.data?.text||'').trim();
   }catch(error){
    delete engines[language];
@@ -372,31 +418,36 @@ async function webOCR(file,run){
    const verified=[...opticalReadings.values()][0];
    merged.license=verified.license;
    merged.expiry=verified.expiry;
-   if(optical&&other.name)verifiedFrenchName=other.name;
-   if(verifiedFrenchName)merged.name=verifiedFrenchName;
+   const given=frenchGivenNames(readings,verified.surname);
+   if(given)merged.name=given+' '+verified.surname;
    else delete merged.name;
   }
   parsed=checkPermitDates(merged);
  }
  const reliableIssuer=()=>opticalReadings.size===1||explicitIssuers.size===1;
+ const canRetry=()=>!recognitionStopped&&remaining()>300;
+ const usefulResult=()=>hasPermitData(parsed)||reliableIssuer();
+ const frenchOpticalHint=()=>!stateLicence&&readings.some(text=>/D[1I]FRA|<</i.test(text));
  try{
   if(run!==scanRun)return null;
   progress('Leyendo permiso…');
   const full=drawPermit(image);
   mergeReading(await recognize('3',full));
   if(run!==scanRun)return null;
-  if(!recognitionStopped&&(!completePermit(parsed)||!reliableIssuer())){
+  const frenchContrast=!stateLicence&&(frenchOpticalHint()||readings.some(text=>
+   /ERMIS\s+DE\s+CON/i.test(text)&&/\bPR[ÉE]FET\b/i.test(text)));
+  if(canRetry()&&(!completePermit(parsed)||!reliableIssuer())){
    progress('Verificando datos del permiso…');
-   const retry=stateLicence===parseNewJerseyLicence?drawPermit(image,{left:.32,width:.6,top:.33,height:.36,contrast:true,zoom:2}):full;
-   mergeReading(await recognize(stateLicence===parseNewJerseyLicence?'6':'11',retry));
+   const retry=stateLicence===parseNewJerseyLicence?drawPermit(image,{left:.32,width:.6,top:.33,height:.36,contrast:true,zoom:2}):frenchContrast?drawPermit(image,{contrast:true}):full;
+   mergeReading(await recognize(stateLicence===parseNewJerseyLicence||frenchContrast?'6':'11',retry));
   }
   if(run!==scanRun)return null;
-  if(!recognitionStopped&&(!completePermit(parsed)||!reliableIssuer())){
-   const retry=stateLicence===parseNewJerseyLicence?drawPermit(image,{left:.35,width:.55,top:.34,height:.33,zoom:2}):drawPermit(image,{contrast:true});
-   mergeReading(await recognize('6',retry));
+  if(canRetry()&&(!completePermit(parsed)||!reliableIssuer())&&(usefulResult()||frenchOpticalHint())){
+   const retry=stateLicence===parseNewJerseyLicence?drawPermit(image,{left:.35,width:.55,top:.34,height:.33,zoom:2}):frenchContrast?full:drawPermit(image,{contrast:true});
+   mergeReading(await recognize(frenchContrast?'11':'6',retry));
   }
   if(run!==scanRun)return null;
-  if(!recognitionStopped&&!stateLicence&&(!parsed.license||!parsed.expiry)&&!opticalReadings.size&&readings.some(text=>/D[1I]FRA|<</i.test(text))){
+  if(canRetry()&&(!parsed.license||!parsed.expiry)&&!opticalReadings.size&&frenchOpticalHint()){
    mergeReading(await recognize('11',drawPermit(image,{top:.55,height:.45,contrast:true})));
   }
   if(run!==scanRun)return null;
@@ -417,9 +468,10 @@ async function readIdentity(file,nativeText,run){
   const text=String(nativeText);
   result={text,parsed:parseIdentityText(text)};
  }else{
-  const pending=webReadQueue.then(()=>webOCR(file,run));
+  const deadline=Date.now()+permitScanBudget;
+  const pending=webReadQueue.then(()=>webOCR(file,run,deadline));
   webReadQueue=pending.catch(()=>{});
-  result=await pending;
+  result=await withOCRTimeout(pending,permitTimeoutMessage,permitScanBudget+250);
  }
  if(run!==scanRun||!result)return null;
  $('scanRaw').textContent=result.text;
