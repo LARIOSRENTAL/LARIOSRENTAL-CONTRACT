@@ -26,7 +26,7 @@ function localISODate(date=new Date()){const x=new Date(date.getTime()-date.getT
 function minimumAdultBirthDate(){const d=new Date();d.setFullYear(d.getFullYear()-18);return localISODate(d)}
 function licenceDateCandidates(text){const out=new Set();for(const m of String(text||'').matchAll(/\b\d{1,2}[.\/-]\d{1,2}[.\/-](?:\d{2}|\d{4})\b/g)){const d=dateFrom(m[0]);if(d)out.add(d)}return [...out].sort()}
 function goodName(v){let s=clean(v).replace(/\d+/g,' ').replace(/[^\p{L}' -]/gu,' ').replace(/\s+/g,' ').trim();if(s.length<2||s.length>60)return'';let words=s.split(/\s+/).filter(Boolean);if(words.length>4||words.some(w=>w.length>24)||!words.some(w=>w.length>=3)||words.every(w=>w===w.toLowerCase()))return'';if(/PERMISO|CONDUC|LICEN|FUHRER|FÜHRER|REINO|ESPANA|ESPAÑA|ARGENTINA|EUROP|FECHA|DATE|BIRTH|DOMICILIO|ADDRESS|SEGURIDAD|TRANSPORTE|RIJBEWIJS|BELGI|BELGIQUE|DRIVING|HEERLEN|GENK|MODEL|UNION|SUBJECT|CATEGOR|TITULAR|SIGNATURE|LICENCE|PERMIS|DOZVOLA|HRVATSKA/i.test(s))return'';const particles=/^(?:de|del|la|las|los|van|der|den|von|di|da|do|dos|ten|ter|te|le|du|st)$/i;while(words.length>1&&words[words.length-1]===words[words.length-1].toLowerCase()&&!particles.test(words[words.length-1]))words.pop();s=words.join(' ');return s.length>=2?s:'';}
-function goodLicence(v){const tokens=upper(v).match(/[A-Z0-9][A-Z0-9.\/-]{4,}/g)||[];let raw=tokens.sort((a,b)=>b.length-a.length)[0]||upper(v).replace(/[^A-Z0-9.\/-]/g,'');const match=raw.match(/^([A-Z]{1,5})(.*)$/);if(match)raw=match[1]+match[2].replace(/O/g,'0').replace(/S/g,'5').replace(/G/g,'3');const compact=raw.replace(/[^A-Z0-9]/g,'');return compact.length>=5&&compact.length<=20&&/\d{4,}/.test(compact)?raw:'';}
+function goodLicence(v){const tokens=upper(v).match(/[A-Z0-9][A-Z0-9.\/-]{4,}/g)||[];let raw=tokens.sort((a,b)=>b.length-a.length)[0]||upper(v).replace(/[^A-Z0-9.\/-]/g,'');if(/^(?:\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\d{4}[./-]\d{1,2}[./-]\d{1,2})$/.test(raw))return '';const match=raw.match(/^([A-Z]{1,5})(.*)$/);if(match)raw=match[1]+match[2].replace(/O/g,'0').replace(/S/g,'5').replace(/G/g,'3');const compact=raw.replace(/[^A-Z0-9]/g,'');return compact.length>=5&&compact.length<=20&&/\d{4,}/.test(compact)?raw:'';}
 function rawLines(items){return(items||[]).map(x=>({text:clean(x.text),score:Number(x.score||0)})).filter(x=>x.text)}function trustedLines(items){return rawLines(items).filter(x=>x.score>=0)}function joined(lines){return lines.map(x=>x.text).join('\n')}
 function numberMarker(label,anchored=true){const escaped=String(label).replace(/a/i,'\\s*a').replace(/b/i,'\\s*b').replace(/c/i,'\\s*c');return new RegExp((anchored?'^\\s*':'(?:^|\\s)')+escaped+'(?=\\s|[.),:;-]|$)\\s*[.)]?\\s*[:;,\\-]?\\s*','i')}
 function findNumbered(lines,label){
@@ -139,19 +139,139 @@ async function getEngine(language='spa+eng'){
   throw error;
  }
 }
-async function permitCanvas(file){
- let image;try{image=await createImageBitmap(file)}catch{const url=URL.createObjectURL(file);try{image=new Image();image.src=url;await image.decode()}finally{URL.revokeObjectURL(url)}}
- try{
-  const scale=Math.min(1,2400/Math.max(image.width,image.height)),w=Math.max(1,Math.round(image.width*scale)),h=Math.max(1,Math.round(image.height*scale));
-  const draw=(sx,sy,sw,sh,enhanced)=>{const factor=Math.min(1.3,2800/Math.max(sw,sh)),canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(sw*factor));canvas.height=Math.max(1,Math.round(sh*factor));const ctx=canvas.getContext('2d',{alpha:false});ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.imageSmoothingQuality='high';ctx.drawImage(image,sx,sy,sw,sh,0,0,canvas.width,canvas.height);if(enhanced){const pixels=ctx.getImageData(0,0,canvas.width,canvas.height),data=pixels.data;for(let i=0;i<data.length;i+=4){const gray=.299*data[i]+.587*data[i+1]+.114*data[i+2],v=Math.max(0,Math.min(255,(gray-124)*1.5+128));data[i]=data[i+1]=data[i+2]=v}ctx.putImageData(pixels,0,0)}return canvas};
-  const full=draw(0,0,image.width,image.height,false),enhancedFull=draw(0,0,image.width,image.height,true),crop=draw(Math.round(image.width*.06),Math.round(image.height*.12),Math.round(image.width*.88),Math.round(image.height*.78),true),expiryCrop=draw(Math.round(image.width*.42),Math.round(image.height*.48),Math.round(image.width*.58),Math.round(image.height*.40),true);
-  return[full,enhancedFull,crop,expiryCrop];
- }finally{image.close?.()}
+async function openPermitImage(file){
+ try{return await createImageBitmap(file)}catch{
+  const url=URL.createObjectURL(file);
+  try{const img=new Image();img.src=url;await img.decode();return img}
+  finally{URL.revokeObjectURL(url)}
+ }
+}
+function drawPermit(image,{left=0,width=1,top=0,height=1,contrast=false,zoom=1.3}={}){
+ const sourceX=Math.round(image.width*left),sourceWidth=Math.round(image.width*width),sourceY=Math.round(image.height*top),sourceHeight=Math.round(image.height*height);
+ const scale=Math.min(zoom,1800/Math.max(sourceWidth,sourceHeight));
+ const canvas=document.createElement('canvas');
+ canvas.width=Math.max(1,Math.round(sourceWidth*scale));
+ canvas.height=Math.max(1,Math.round(sourceHeight*scale));
+ const context=canvas.getContext('2d',{alpha:false});
+ context.fillStyle='#fff';
+ context.fillRect(0,0,canvas.width,canvas.height);
+ context.imageSmoothingQuality='high';
+ context.drawImage(image,sourceX,sourceY,sourceWidth,sourceHeight,0,0,canvas.width,canvas.height);
+ if(contrast){
+  const pixels=context.getImageData(0,0,canvas.width,canvas.height);
+  for(let i=0;i<pixels.data.length;i+=4){
+   const gray=.299*pixels.data[i]+.587*pixels.data[i+1]+.114*pixels.data[i+2];
+   pixels.data[i]=pixels.data[i+1]=pixels.data[i+2]=(gray-124)*1.5+128;
+  }
+  context.putImageData(pixels,0,0);
+ }
+ return canvas;
+}
+function readFrenchOpticalLine(text){
+ const candidates=new Map();
+ for(const line of String(text||'').toUpperCase().split(/\r?\n/)){
+  const compact=line.replace(/[ \t]/g,'').replace(/DIFRA/g,'D1FRA');
+  const match=compact.match(/D1FRA(\d{2}[A-Z]{2}\d{5})\d(\d{6})([A-Z]+<*)([0-9O])/);
+  if(!match||match[0].length!==30)continue;
+  const code=match[0].replace(/O$/,'0'),weights=[7,3,1];
+  const check=[...code.slice(0,-1)].reduce((sum,char,index)=>sum+(char==='<'?0:parseInt(char,36))*weights[index%3],0);
+  if(check%10!==Number(code.at(-1)))continue;
+  const [,license,date,surname]=match;
+  const expiry=validDate(Number(date.slice(4,6)),Number(date.slice(2,4)),2000+Number(date.slice(0,2)));
+  if(expiry)candidates.set(license+expiry,{license,expiry,surname:surname.replace(/<+$/,'')});
+ }
+ return candidates.size===1?[...candidates.values()][0]:null;
 }
 function parseIdentityText(text,inferDates=true){
  return parseIdentity(String(text||'').split(/\r?\n/).map(line=>({text:line,score:1})),inferDates);
 }
-function parseWebIdentity(text){
+function isNewJerseyLicence(text){
+ return /\bNEW\s+JERSEY\b/i.test(text)&&/\b(?:DRIVER\s+LICEN[CS]E|MVC|REAL\s+ID)\b/i.test(text);
+}
+
+function parseNewJerseyLicence(text){
+ const originalLines=text.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
+ const lines=originalLines.map(line=>line.toUpperCase());
+ const result={country:'ESTADOS UNIDOS'};
+ const number=text.toUpperCase().match(/\b([A-Z]\d{4})[ \t]*(\d{5})[ \t]*(\d{5})(?!\d)/);
+ if(number)result.license=number.slice(1).join('');
+ const datePattern=String.raw`(\d[ \t]*\d)[-/.](\d{2})[-/.](\d{4})`;
+ function readDate(match){
+  return match?validDate(Number(match[2]),Number(match[1].replace(/\s/g,'')),Number(match[3])):'';
+ }
+ const dob=new RegExp(String.raw`\b(?:DOB|[DPC]O[PSB])[ \t.:]*`+datePattern);
+ const issued=new RegExp(String.raw`\bI?SS[ \t.:]*`+datePattern);
+ const expires=new RegExp(String.raw`\bEXP[ \t.:]*`+datePattern);
+ const birth=readDate(lines.join('\n').match(dob));
+ if(birth&&birth<=minimumAdultBirthDate())result.birth=birth;
+ const issueLine=lines.find(line=>issued.test(line))||'';
+ const issue=readDate(issueLine.match(issued));
+ if(issue&&issue<=localISODate())result.issue=issue;
+ const explicitExpiry=lines.findIndex(line=>expires.test(line));
+ const pairedExpiry=new RegExp(String.raw`\b(?:EXP|EXE|P)[ \t.:]*`+datePattern);
+ const expiry=explicitExpiry<0?readDate(issueLine.match(pairedExpiry)):readDate(lines[explicitExpiry].match(expires));
+ if(expiry)result.expiry=expiry;
+
+ const streetPattern=/^(\d+\s+[A-Z][A-Z .'-]*?\s(?:COURT|CT|STREET|ST|ROAD|RD|AVENUE|AVE|DRIVE|DR|LANE|LN|WAY|PLACE|PL)\b)/;
+ const townPattern=/^([A-Z][A-Z .'-]+,\s*NJ\s+\d{5}(?:-\d{4})?)\b/;
+ const addressLine=lines.findIndex(line=>streetPattern.test(line));
+ const town=lines[addressLine+1]?.match(townPattern);
+ if(addressLine>=0&&town)result.address=lines[addressLine].match(streetPattern)[1]+' '+town[1];
+ const datesEnd=Math.max(explicitExpiry,lines.indexOf(issueLine),lines.findIndex(line=>dob.test(line)));
+ const nameLines=originalLines.slice(datesEnd+1,datesEnd+4);
+ const names=nameLines.map(line=>line.replace(/\s+[a-z](?=[\s:]*$)/,'').match(/^[A-Z][A-Z' -]{2,30}(?=\s*[-—~|]|\s*$)/)?.[0].trim()).filter(Boolean);
+ if(datesEnd>=0&&names.length===2&&names.every(name=>goodName(name)))result.name=names[1]+' '+names[0];
+ return result;
+}
+
+function isIllinoisLicence(text){
+ return /\bILLINOIS\b/i.test(text)&&/\b(?:LICEN[CS]E|SECRETARY OF STATE|FEDERAL LIMITS APPLY)\b/i.test(text)||
+  /\bSECRETARY OF STATE\b/i.test(text)&&/\bUSA\b/i.test(text)&&/\b[A-Z]\d{3}-\d{4}-\d{4}\b/.test(text);
+}
+
+function parseIllinoisLicence(text){
+ const lines=text.toUpperCase().split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
+ const result={country:'ESTADOS UNIDOS'};
+ const number=text.toUpperCase().match(/\b([A-Z]\d{3})[ \t-]+(\d{4})[ \t-]+(\d{4})\b/);
+ if(number)result.license=number.slice(1).join('-');
+ const datePattern=/(\d{2})[/-](\d{2})[/-](\d{4})\b/;
+ function labelledDate(label){
+  const match=lines.join('\n').match(new RegExp(label.source+datePattern.source));
+  return match?validDate(Number(match[2]),Number(match[1]),Number(match[3])):'';
+ }
+ const birth=labelledDate(/\b(?:DOB[ .:]*|3\s+(?:[A-Z0-9]{2,4}[ .:]+)?)/);
+ const issue=labelledDate(/\b(?:ISS|[4A]A[ .:]*[IL1]SS)[ .:]*/);
+ const expiry=labelledDate(/\b(?:EXP[ .:]*|4B[ .:]*(?:EXP[ .:]*)?)/);
+ if(birth&&birth<=minimumAdultBirthDate())result.birth=birth;
+ if(issue&&issue<=localISODate())result.issue=issue;
+ if(expiry)result.expiry=expiry;
+
+ const street=/^(?:[8F0O]\s+)?(\d+\s+[A-Z][A-Z .'-]*?\s(?:COURT|CT|STREET|ST|ROAD|RD|AVENUE|AVE|DRIVE|DR|LANE|LN|WAY|PLACE|PL)\b)/;
+ const town=/^(?:[08][., ]+)?([A-Z][A-Z .'-]+,\s*IL\.?\s+\d{5}(?:-\d{4})?)\b/;
+ const townIndex=lines.findIndex(line=>town.test(line));
+ const streetLine=lines[townIndex-1]?.match(street);
+ if(streetLine){
+  result.address=streetLine[1]+' '+lines[townIndex].match(town)[1].replace(/\bIL\./,'IL');
+  const given=lines[townIndex-2]?.match(/^(?:[20]\s+)?([A-Z][A-Z' -]{2,30})$/)?.[1];
+  const surname=lines[townIndex-3]?.match(/^(?:[14E&+ .]+\s+)?([A-Z][A-Z' -]{2,44})$/)?.[1];
+  if(goodName(given)&&goodName(surname))result.name=given+' '+surname;
+ }
+ return result;
+}
+
+function parseWebIdentity(text,optical=readFrenchOpticalLine(text)){
+ if(isIllinoisLicence(text))return parseIllinoisLicence(text);
+ if(isNewJerseyLicence(text))return parseNewJerseyLicence(text);
+ if(optical){
+  const fields=parseIdentityText(text,false);
+  const lines=rawLines(text.split(/\r?\n/).map(line=>({text:line,score:1})));
+  const surname=goodName(findNumbered(lines,'1')).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase();
+  const given=goodName(findNumbered(lines,'2'));
+  // When OCR adds marks to the printed surname, the adjacent given name may be affected too.
+  if(given&&surname===optical.surname)fields.name=given+' '+optical.surname;
+  else delete fields.name;
+  return {...fields,country:'FRANCIA',license:optical.license,expiry:optical.expiry};
+ }
  const normalized=text.normalize('NFD').replace(/[\u0300-\u036f]/g,'');
  if(!/\bQUEBEC\b/i.test(normalized)||!/PERMIS\s+DE\s+CONDUIRE|[A-Z]\d{4}\s*-\s*\d{6}\s*-\s*\d{2}/i.test(normalized)){
   return parseIdentityText(text,false);
@@ -188,6 +308,12 @@ function hasPermitData(result){return [...permitFields,'address'].some(field=>re
 function checkPermitDates(result){
  if(result.birth&&result.issue&&result.issue<=result.birth)delete result.issue;
  if(result.expiry&&result.expiry<=(result.issue||result.birth||''))delete result.expiry;
+ const license=String(result.license||'').replace(/[^0-9]/g,'');
+ if(/^[0-9./-]+$/.test(result.license||'')&&[result.birth,result.issue,result.expiry].some(date=>{
+  if(!date)return false;
+  const [year,month,day]=date.split('-');
+  return [year+month+day,day+month+year,day+month+year.slice(-2)].includes(license);
+ }))delete result.license;
  return result;
 }
 function completePermit(result){
@@ -199,53 +325,92 @@ async function webOCR(file,run){
  const key=digest&&Array.from(new Uint8Array(digest)).join(',');
  if(key&&key===lastWebRead?.key)return lastWebRead.result;
  if(run!==scanRun)return null;
- progress('Preparando lecturas del permiso…');
- const language='eng+spa',[canvases,worker]=await Promise.all([permitCanvas(file),getEngine(language)]);
- async function recognize(pageMode,canvas=canvases[0]){
-  try{await withOCRTimeout(worker.setParameters({tessedit_pageseg_mode:pageMode,user_defined_dpi:'300'}),'El lector tardó demasiado en prepararse');const reading=await withOCRTimeout(worker.recognize(canvas),'La lectura del permiso tardó demasiado');return String(reading?.data?.text||'').trim()}
-  catch(error){delete engines[language];worker.terminate().catch(()=>{});throw error}
+ progress('Preparando el permiso…');
+ const language='eng+spa';
+ const [image,worker]=await Promise.all([openPermitImage(file),getEngine(language)]);
+ const explicitIssuers=new Set(),opticalReadings=new Map(),readings=[];
+ let verifiedFrenchName='';
+ let stateLicence=null;
+ let parsed={};
+ let recognitionStopped=false;
+ async function recognize(pageMode,canvas){
+  try{
+   await withOCRTimeout(worker.setParameters({tessedit_pageseg_mode:pageMode,user_defined_dpi:'300'}),'El lector tardó demasiado en prepararse');
+   const reading=await withOCRTimeout(worker.recognize(canvas),'La lectura del permiso tardó demasiado');
+   return String(reading?.data?.text||'').trim();
+  }catch(error){
+   delete engines[language];
+   worker.terminate().catch(()=>{});
+   if(!hasPermitData(parsed)&&!explicitIssuers.size&&!opticalReadings.size)throw error;
+   recognitionStopped=true;
+   return '';
+  }
  }
- if(run!==scanRun)return null;
- progress('Leyendo permiso…');
- const first=await recognize('3');
- let parsed=checkPermitDates(parseWebIdentity(first)),text=first;
- if(run!==scanRun)return null;
- const explicitIssuers=new Set(),badges=new Set();
- function resolveIssuer(reading,result){
-  const explicit=result.country==='CANADÁ'?result.country:countryFrom(reading,false);
-  if(explicit)explicitIssuers.add(explicit);
-  else if(result.country)badges.add(result.country);
-  const candidates=explicitIssuers.size?explicitIssuers:badges;
-  return candidates.size===1?[...candidates][0]:'';
- }
- resolveIssuer(first,parsed);
  function mergeReading(reading){
   if(!reading)return;
-  const other=parseWebIdentity(reading);
-  const country=resolveIssuer(reading,other);
+  readings.push(reading);
+  const optical=readFrenchOpticalLine(reading);
+  if(optical)opticalReadings.set(optical.license+optical.expiry,optical);
+  if(!stateLicence){
+   stateLicence=isIllinoisLicence(reading)?parseIllinoisLicence:isNewJerseyLicence(reading)?parseNewJerseyLicence:null;
+   if(stateLicence){parsed={};explicitIssuers.clear();opticalReadings.clear()}
+  }
+  const other=checkPermitDates(stateLicence?stateLicence(reading):parseWebIdentity(reading,optical));
+  const explicit=['CANADÁ','ESTADOS UNIDOS'].includes(other.country)?other.country:countryFrom(reading,false);
+  if(explicit)explicitIssuers.add(explicit);
+  const country=opticalReadings.size===1?'FRANCIA':explicitIssuers.size===1?[...explicitIssuers][0]:'';
   let merged={...other,...parsed};
   if(country==='CANADÁ'&&parsed.country!=='CANADÁ')merged=other;
   const licenceScore=value=>{
    const compact=String(value||'').replace(/[^A-Z0-9]/gi,'').toUpperCase();
    return (/^[A-Z]{1,6}\d/.test(compact)?4:0)+(/^[A-Z]/.test(compact)?2:0)+Math.min(compact.length,20)/100;
   };
-  if((country!=='CANADÁ'||other.country==='CANADÁ')&&other.license&&licenceScore(other.license)>licenceScore(merged.license))merged.license=other.license;
+  if((country!=='CANADÁ'||other.country==='CANADÁ')&&licenceScore(other.license)>licenceScore(merged.license))merged.license=other.license;
   if(country)merged.country=country;
   else delete merged.country;
+  if(opticalReadings.size===1){
+   const verified=[...opticalReadings.values()][0];
+   merged.license=verified.license;
+   merged.expiry=verified.expiry;
+   if(optical&&other.name)verifiedFrenchName=other.name;
+   if(verifiedFrenchName)merged.name=verifiedFrenchName;
+   else delete merged.name;
+  }
   parsed=checkPermitDates(merged);
-  text=[text,reading].filter(Boolean).join('\n\n');
  }
- if(!completePermit(parsed)||!explicitIssuers.size){
-  progress('Comprobando otra segmentación…');
-  mergeReading(await recognize('11',canvases[0]));
- }
- if(run!==scanRun)return null;
- if(!completePermit(parsed)){for(let i=1;i<canvases.length&&!completePermit(parsed);i++){progress(i===1?'Mejorando contraste…':'Ampliando el permiso en la imagen…');for(const mode of ['6','11']){if(completePermit(parsed))break;await mergeReading(await recognize(mode,canvases[i]));if(run!==scanRun)return null}}}
- const confirmedIssuer=explicitIssuers.size===1;
- const result={text,parsed,confirmedIssuer};
- if(run===scanRun&&key&&(hasPermitData(parsed)||confirmedIssuer))lastWebRead={key,result};
- return result;
+ const reliableIssuer=()=>opticalReadings.size===1||explicitIssuers.size===1;
+ try{
+  if(run!==scanRun)return null;
+  progress('Leyendo permiso…');
+  const full=drawPermit(image);
+  mergeReading(await recognize('3',full));
+  if(run!==scanRun)return null;
+  if(!recognitionStopped&&(!completePermit(parsed)||!reliableIssuer())){
+   progress('Verificando datos del permiso…');
+   const retry=stateLicence===parseNewJerseyLicence?drawPermit(image,{left:.32,width:.6,top:.33,height:.36,contrast:true,zoom:2}):full;
+   mergeReading(await recognize(stateLicence===parseNewJerseyLicence?'6':'11',retry));
+  }
+  if(run!==scanRun)return null;
+  if(!recognitionStopped&&(!completePermit(parsed)||!reliableIssuer())){
+   const retry=stateLicence===parseNewJerseyLicence?drawPermit(image,{left:.35,width:.55,top:.34,height:.33,zoom:2}):drawPermit(image,{contrast:true});
+   mergeReading(await recognize('6',retry));
+  }
+  if(run!==scanRun)return null;
+  if(!recognitionStopped&&!stateLicence&&(!parsed.license||!parsed.expiry)&&!opticalReadings.size&&readings.some(text=>/D[1I]FRA|<</i.test(text))){
+   mergeReading(await recognize('11',drawPermit(image,{top:.55,height:.45,contrast:true})));
+  }
+  if(run!==scanRun)return null;
+  // A single short token from the background cannot establish the issuer.
+  if(!reliableIssuer()){
+   delete parsed.country;
+   if(!parsed.license)delete parsed.name;
+  }
+  const result={text:readings.join('\n\n'),parsed,confirmedIssuer:reliableIssuer()};
+  if(key&&(hasPermitData(parsed)||result.confirmedIssuer))lastWebRead={key,result};
+  return result;
+ }finally{image.close?.()}
 }
+
 async function readIdentity(file,nativeText,run){
  let result;
  if(nativeText){

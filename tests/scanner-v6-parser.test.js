@@ -208,6 +208,40 @@ assert.equal(parseWeb('U K DRIVING LICENCE\n1. SAMPLE').country, 'REINO UNIDO');
 assert.equal(parseWeb('TLAXCALA\nCURP\nVENCIMIENTO').country, 'MÉXICO');
 
 
+const frenchOpticalData = 'D1FRA23AB456782300112DUPONT<<';
+const opticalCheckDigit = [...frenchOpticalData].reduce((sum, char, index) =>
+  sum + (char === '<' ? 0 : parseInt(char, 36)) * [7, 3, 1][index % 3], 0) % 10;
+const frenchVisual = 'LV\nPERMIS DE CONDUIRE\n1. DUPONT\n2. CLEMENT\n3. 23.03.1980\n4a.12.01.2015\n5. 12012015';
+const frenchOptical = frenchOpticalData.replace('D1FRA23AB', 'DIFRA23 AB') + opticalCheckDigit;
+assert.equal(parseWeb(frenchVisual + '\n' + frenchOptical).license, '23AB45678');
+assert.equal(parseWeb(frenchVisual + '\n' + frenchOptical).expiry, '2030-01-12');
+assert.equal(parseWeb(frenchVisual + '\n' + frenchOptical).country, 'FRANCIA');
+const corruptedOptical = frenchOptical.slice(0, -1) + ((opticalCheckDigit + 1) % 10);
+assert.notEqual(parseWeb(frenchVisual + '\n' + corruptedOptical).country, 'FRANCIA');
+
+const newJersey = [
+  'E', 'NEW JERSEY MVC', 'AUTO DRIVER LICENSE', 'DL R1234 56789 01234',
+  'DOB 03-09-1984', 'ISS 10-29-2025 EXP 03-09-2029',
+  'EXAMPLE', 'ANA s', '12 SAMPLE COURT noise', 'TRENTON, NJ 08608 noise',
+].join('\n');
+assert.deepEqual({...parseWeb(newJersey)}, {
+  country: 'ESTADOS UNIDOS', license: 'R12345678901234', birth: '1984-03-09',
+  issue: '2025-10-29', expiry: '2029-03-09', name: 'ANA EXAMPLE',
+  address: '12 SAMPLE COURT TRENTON, NJ 08608',
+});
+assert.equal(parseWeb(newJersey.replace('03-09-1984', '15-09-1984')).birth, undefined);
+
+const illinois = [
+  'ILLINOIS', 'SECRETARY OF STATE USA', "DRIVER'S LICENSE", '4d LIC NO: R123-4567-8901',
+  '3 DOB: 02/04/1970', '4b EXP: 02/04/2030 4a ISS: 01/14/2026',
+  '1 EXAMPLE SAMPLE', '2 ANA', '8 123 SAMPLE AVE', 'CHICAGO, IL 60601', '5 DD 123456789012',
+].join('\n');
+assert.deepEqual({...parseWeb(illinois)}, {
+  country:'ESTADOS UNIDOS', license:'R123-4567-8901', birth:'1970-02-04',
+  issue:'2026-01-14', expiry:'2030-02-04', name:'ANA EXAMPLE SAMPLE',
+  address:'123 SAMPLE AVE CHICAGO, IL 60601',
+});
+
 async function applyWebScan(text, group, nationality, target = 'main'){
   const elements = new Map();
   function element(id){
@@ -227,7 +261,12 @@ async function applyWebScan(text, group, nationality, target = 'main'){
     location: { href: 'https://example.test/' },
     Tesseract: { createWorker: async () => ({
       setParameters: async () => {},
-      recognize: async () => ({ data: { text: readings[Math.min(readingIndex++, readings.length - 1)] } }),
+      recognize: async () => {
+        const reading = readings[Math.min(readingIndex++, readings.length - 1)];
+        if (reading instanceof Error) throw reading;
+        return { data: { text: reading } };
+      },
+      terminate: async () => {},
     }) },
   };
   vm.runInNewContext(source, {
@@ -287,6 +326,33 @@ async function verifyApply(){
   assert.equal(mexico('license_issued_by').value, 'MÉXICO');
   assert.equal(mexico('customer_nationality').value, 'MÉXICO');
   assert.equal(mexico('driving_license').value, '');
+  const french = await applyWebScan([frenchVisual, frenchVisual.replace('1. DUPONT', '1. ADUPONTA') + '\n' + frenchOptical], 'B', '');
+  assert.equal(french('license_issued_by').value, 'FRANCIA');
+  assert.equal(french('customer_nationality').value, 'FRANCIA');
+  assert.equal(french('driving_license').value, '23AB45678');
+  assert.equal(french('license_expiry').value, '2030-01-12');
+  assert.equal(french('customer_name').value, '');
+  const noisy = await applyWebScan(frenchVisual + '\n' + corruptedOptical, 'B', '');
+  assert.equal(noisy('driving_license').value, '');
+  assert.equal(noisy('license_issued_by').value, '');
+  const nj = await applyWebScan(newJersey, 'B', '');
+  assert.equal(nj('license_issued_by').value, 'ESTADOS UNIDOS');
+  assert.equal(nj('customer_nationality').value, 'ESTADOS UNIDOS');
+  assert.equal(nj('license_issue').value, '2025-10-29');
+  assert.equal(nj('license_expiry').value, '2029-03-09');
+  assert.equal(nj('customer_name').value, 'ANA EXAMPLE');
+  const il = await applyWebScan(illinois, 'B', '');
+  assert.equal(il('license_issued_by').value, 'ESTADOS UNIDOS');
+  assert.equal(il('driving_license').value, 'R123-4567-8901');
+  assert.equal(il('license_issue').value, '2026-01-14');
+  assert.equal(il('license_expiry').value, '2030-02-04');
+  const partial = await applyWebScan([
+    'ILLINOIS\nDRIVER LICENSE\n4d LIC NO: R123-4567-8901',
+    new Error('La lectura del permiso tardó demasiado'),
+  ], 'B', '');
+  assert.equal(partial('license_issued_by').value, 'ESTADOS UNIDOS');
+  assert.equal(partial('driving_license').value, 'R123-4567-8901');
+  assert.equal(partial('license_expiry').value, '');
   console.log('OK parser V6 y aplicación web del país emisor y la nacionalidad.');
 }
 verifyApply().catch(error => {
