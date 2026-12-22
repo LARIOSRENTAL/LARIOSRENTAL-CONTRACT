@@ -3,7 +3,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const { PGlite } = require(process.env.PGLITE_PATH || '@electric-sql/pglite');
 const ddl=fs.readFileSync(path.resolve(__dirname,'../supabase/migrations/20261205170000_returning_customer_exact_lookup.sql'),'utf8');
-const searchDdl=fs.readFileSync(path.resolve(__dirname,'../supabase/migrations/20261222065529_reservation_customer_search.sql'),'utf8');
+const searchDdl=fs.readFileSync(path.resolve(__dirname,'../supabase/migrations/20261222065829_reservation_customer_search.sql'),'utf8');
 const uuid=n=>'20000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const person=(id,full_name,document,phone,email,other={})=>({id:uuid(id),full_name,document_number:document,phone,email,...other});
 (async()=>{
