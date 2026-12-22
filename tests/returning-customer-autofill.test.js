@@ -10,7 +10,9 @@ const returned={status:'match',customer:{customer_id:'prior-profile',customer_na
  customer_address:'Camino de Prueba 15, Málaga 29000',customer_address_parts:{street:'Camino de Prueba',number:'15',city:'Málaga',postal_code:'29000'},
  driving_license:'PERMISO876',license_issued_by:'España',license_issue:'2011-06-10',license_expiry:'2031-06-10',
  unexpected_hidden_field:'no',additional_name:'No trasladar',card_number:'NO-TRANSFER',terms_accepted:true}};
-const pause=(n=580)=>new Promise(resolve=>setTimeout(resolve,n));
+const choices=[{id:'prior-profile',name:'María de Prueba',phone_tail:'2345',document_tail:'3456'},
+ {id:'other-profile',name:'María de Ensayo',phone_tail:'7890'}];
+const pause=(n=360)=>new Promise(resolve=>setTimeout(resolve,n));
 const fields=['customer_name','customer_document','customer_phone','customer_email','customer_address','customer_nationality',
  'customer_birth_date','vehicle_group','driving_license','license_issue','license_expiry','license_issued_by','card_number','additional_name','agency'];
 async function fixture({defaultName='Pendiente Larios Rental',isBike=false,route}={}){
@@ -35,7 +37,7 @@ async function fixture({defaultName='Pendiente Larios Rental',isBike=false,route
  };
  const calls=[];
  w.api=async (name,options)=>{
-  assert.equal(name,'rpc/app_find_returning_customer');const p=JSON.parse(options.body);calls.push(p);
+  assert.equal(name,'rpc/app_search_reservation_customers');const p=JSON.parse(options.body);calls.push(p);
   return route?route(p):returned;
  };
  for(const name of ['customer-address-v1.js','reservations.js','customer-autofill-v1.js'])
@@ -52,7 +54,7 @@ async function fixture({defaultName='Pendiente Larios Rental',isBike=false,route
  {
   const x=await fixture();try{
    x.type('customer_phone','600012345');await pause();
-   assert.deepEqual(x.calls,[{p_contract_id:T,p_phone:'600012345',p_email:null,p_name:null}]);
+   assert.deepEqual(x.calls,[{p_contract_id:T,p_field:'phone',p_query:'600012345'}]);
    assert.equal(x.$('customer_name').value,'María de Prueba');
    assert.equal(x.$('customer_email').value,'cliente@example.invalid');
    assert.equal(x.$('customer_phone').value,'600012345','input was used as-is');
@@ -75,21 +77,37 @@ async function fixture({defaultName='Pendiente Larios Rental',isBike=false,route
   }finally{x.close()}
  }
  {
-  const x=await fixture({route(p){return p.p_email?returned:{status:'ambiguous'}}});try{
-   x.type('customer_name','María de Prueba');await pause();
-   assert.match(x.$('lrReturningCustomerStatus').textContent,/varias/);
+  const x=await fixture({route(p){return p.p_customer_id?returned:{status:'suggestions',customers:choices}}});try{
+   x.type('customer_name','Maria de Pr');await pause();
+   assert.match(x.$('lrReturningCustomerStatus').textContent,/Selecciona/);
    assert.equal(x.$('customer_document').value,'');
-   x.type('customer_email','cliente@example.invalid');await pause();
+   const options=x.$('lrReturningCustomerChoices');
+   assert.equal(options.children.length,2);
+   const name=x.$('customer_name');
+   name.dispatchEvent(new x.w.Event('change',{bubbles:true}));
+   assert.equal(options.children.length,2,'blur does not cancel the selectable results');
+   options.firstElementChild.click();await pause(20);
+   assert.equal(x.calls[1].p_customer_id,'prior-profile');
+   assert.equal(name.value,'María de Prueba');
    assert.equal(x.$('customer_document').value,'TEST123456');
-   assert.equal(x.calls[1].p_name,'María de Prueba');
+   assert.equal(options.hidden,true);
   }finally{x.close()}
  }
  {
-  const x=await fixture({route(){return {status:'conflict'}}});try{
+  const x=await fixture();try{
+   x.type('customer_document','TEST-123 456');await pause();
+   assert.equal(x.calls[0].p_field,'document');
+   assert.equal(x.$('customer_name').value,'María de Prueba');
+   assert.equal(x.$('customer_phone').value,'+34600012345');
+   assert.equal(x.$('customer_document').value,'TEST-123 456');
+  }finally{x.close()}
+ }
+ {
+  const x=await fixture({route(){return {...returned,customers:choices}}});try{
    x.type('customer_phone','600012345');x.type('customer_email','otro@example.invalid');await pause();
    assert.equal(x.$('customer_name').value,'Pendiente Larios Rental');
    assert.equal(x.$('customer_document').value,'');
-   assert.match(x.$('lrReturningCustomerStatus').textContent,/no coinciden/);
+   assert.match(x.$('lrReturningCustomerStatus').textContent,/otra ficha/);
   }finally{x.close()}
  }
  {
@@ -128,12 +146,14 @@ async function fixture({defaultName='Pendiente Larios Rental',isBike=false,route
   }finally{x.close()}
  }
  {
-  const x=await fixture({defaultName:'María de Prueba',route:()=>({status:'match',customer:{
-    customer_name:'María de Prueba',customer_phone:'+34600012345',expired_license:true}})});try{
-   await pause();assert.equal(x.calls[0].p_name,'María de Prueba');
+  const x=await fixture({defaultName:'María de Prueba',route:p=>p.p_customer_id?{status:'match',customer:{
+    customer_name:'María de Prueba',customer_phone:'+34600012345',expired_license:true}}:{status:'suggestions',customers:choices}});try{
+   await pause();assert.equal(x.calls[0].p_query,'María de Prueba');
+   assert.equal(x.$('customer_phone').value,'');
+   x.$('lrReturningCustomerChoices').firstElementChild.click();await pause(20);
    assert.equal(x.$('customer_phone').value,'+34600012345');
    assert.match(x.$('lrReturningCustomerStatus').textContent,/caducado/);
   }finally{x.close()}
  }
- console.log('PASS: actual reservation edit entry; phone/name/email no action, conflict and ambiguity, staff edits and races, bikes and expired licence, no payment or consent fields');
+ console.log('PASS: actual reservation edit entry; partial name selection and phone/document/email auto-fill, conflict and ambiguity, staff edits and races, bikes and expired licence, no payment or consent fields');
 })().catch(err=>{console.error(err);process.exitCode=1;});

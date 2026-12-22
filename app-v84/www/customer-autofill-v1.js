@@ -1,34 +1,51 @@
 (function(){
 'use strict';
 const $=id=>document.getElementById(id);
-const identity=['customer_phone','customer_email','customer_name'];
 const documentId='customer_document';
+const lookupFields={
+ customer_name:'name',customer_phone:'phone',customer_document:'document',customer_email:'email'
+};
+const identity=Object.keys(lookupFields);
 const dates=['customer_birth_date','license_issue','license_expiry'];
 const license=['driving_license','license_issued_by','license_issue','license_expiry'];
 const basic=['customer_name',documentId,'customer_phone','customer_email','customer_nationality','customer_birth_date'];
 const address=['customer_address','customer_address_line','customer_address_city_postal'];
 const fields=new Set([...basic,...license,...address]);
-const delay=520;
+const delay=300;
 let current=null,serial=0,writes=0;
 function value(id){return $(id)?.value||''}
 function clean(v){return String(v??'').trim()}
 function nameKey(v){return clean(v).normalize('NFD').replace(/\p{M}/gu,'').replace(/\s+/gu,' ').toLowerCase()}
 function placeholder(v){return /^(?:pendiente(?: larios rental)?|integracion integracion|larios rental)$/.test(nameKey(v))}
 function docKey(v){return clean(v).normalize('NFKC').toUpperCase().replace(/[^A-Z0-9]/g,'')}
+function phoneDigits(v){
+ const text=clean(v);
+ if(!/^([+]|00)?[0-9][0-9\s().-]*$/.test(text))return '';
+ const digits=text.replace(/\D/g,'');
+ return text.startsWith('00')?digits.slice(2):digits;
+}
 function phoneKey(v){
- const text=clean(v);if(!/^([+]|00)?[0-9][0-9\s().-]*$/.test(text))return '';
- let n=text.replace(/\D/g,'');if(text.startsWith('00'))n=n.slice(2);
- if(!/^(?:[+]|00)/.test(text))return n.length===9?'34'+n:'';
- return /^[1-9]\d{7,14}$/.test(n)?n:'';
+ const digits=phoneDigits(v);
+ if(!/^(?:[+]|00)/.test(clean(v))){
+  if(digits.length===9)return '34'+digits;
+  if(digits.length<10)return '';
+ }
+ return /^[1-9]\d{7,14}$/.test(digits)?digits:'';
 }
-function ids(){
- const phone=clean(value(identity[0])),email=clean(value(identity[1])),n=clean(value(identity[2])),name=placeholder(n)?'':n;
- const keys={phone:phoneKey(phone),email:email.toLowerCase(),name:nameKey(name)};
- if(phone&&!keys.phone||email&&!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)||
-    name&&(!/\p{L}+\s+\p{L}+/u.test(keys.name)||keys.name.length<4))return null;
- return keys.phone||keys.email||keys.name?{phone,email,name,token:JSON.stringify(keys)}:null;
+function lookup(id){
+ const query=clean(value(id));
+ if(query.length>160)return null;
+ if(id==='customer_name'&&(placeholder(query)||nameKey(query).length<3||!/\p{L}/u.test(query)))return null;
+ if(id==='customer_phone'&&phoneDigits(query).length<4)return null;
+ if(id===documentId&&docKey(query).length<4)return null;
+ if(id==='customer_email'&&query.length<3)return null;
+ return {p_field:lookupFields[id],p_query:query};
 }
-function identityKey(id,v){return id===identity[0]?phoneKey(v):id===identity[1]?clean(v).toLowerCase():nameKey(v)}
+function identityKey(id,v){
+ if(id==='customer_phone')return phoneKey(v)||phoneDigits(v);
+ if(id===documentId)return docKey(v);
+ return id==='customer_email'?clean(v).toLowerCase():nameKey(v);
+}
 function inputField(id){const e=$(id);return e&&current?.form.contains(e)?e:null}
 function active(s){
  return current===s&&s.form.isConnected&&s.form===$('reservationForm')&&
@@ -46,6 +63,31 @@ function status(s,t){
   at.insertAdjacentElement('afterend',n);
  }
  if(n){n.textContent=t||'';n.hidden=!t;}
+}
+function clearSuggestions(){
+ const n=$('lrReturningCustomerChoices');
+ if(n){n.replaceChildren();n.hidden=true;n.style.display='none'}
+}
+function suggest(s,rows,message){
+ clearSuggestions();
+ if(!active(s)||!rows?.length){status(s,message||'');return}
+ status(s,message||(rows.length>1?'Selecciona una de las coincidencias.':'Selecciona la ficha del cliente.'));
+ let list=$('lrReturningCustomerChoices');
+ if(!list){
+  list=document.createElement('div');list.id='lrReturningCustomerChoices';
+  list.setAttribute('role','group');list.setAttribute('aria-label','Clientes coincidentes');
+  list.style.cssText='grid-column:1/-1;gap:4px;max-height:14rem;overflow:auto';
+  $('lrReturningCustomerStatus').insertAdjacentElement('afterend',list);
+ }
+ list.hidden=false;list.style.display='grid';
+ for(const row of rows){
+  const button=document.createElement('button');button.type='button';
+  button.style.cssText='text-align:left;padding:8px 10px;background:#f8fafc;color:#0f172a;border:1px solid #cbd5e1;border-radius:6px;white-space:normal';
+  const details=[row.phone_tail&&'Tel. …'+row.phone_tail,row.document_tail&&'Doc. …'+row.document_tail,row.masked_email].filter(Boolean);
+  button.textContent=[row.name,...details].join(' · ');
+  button.addEventListener('click',()=>void select(s,row.id,button));
+  list.append(button);
+ }
 }
 function emit(e){
  e.dispatchEvent(new Event('input',{bubbles:true}));
@@ -71,7 +113,7 @@ function setAddress(parts,free){
   writes++;
   try{helper.setParts(parts&&typeof parts==='object'?parts:{street:free||'',number:'',city_postal:''});}
   finally{writes--;}
- }else if(free)setField('customer_address',free);
+ }else setField('customer_address',free);
 }
 function restoreAutoFields(s,except){
  const keys=[...s.managed];
@@ -94,46 +136,96 @@ function restoreAutoFields(s,except){
  s.profile=null;
 }
 function isBike(){return /^(?:BICI(?:CLETA)?|E-?BIKE|B1|B2|C11)$/.test(clean(value('vehicle_group')).toUpperCase().replace(/\s/g,''))}
-function apply(s,customer,before){
- const rawDoc=docKey(value(documentId)),savedDoc=docKey(customer[documentId]);
- if(rawDoc&&savedDoc&&rawDoc!==savedDoc){status(s,'El documento no coincide. No se han completado datos.');return;}
+function conflicts(id,entered,saved){
+ if(!hasExisting(id,entered)||!clean(saved))return false;
+ const a=identityKey(id,entered),b=identityKey(id,saved);
+ if(!a||!b||a===b)return false;
+ if(id==='customer_name')return !a.split(' ').every(part=>b.includes(part));
+ if(id==='customer_phone'&&!phoneKey(entered))return !b.includes(a);
+ if(id===documentId&&a.length<b.length&&!/^(?:[XYZ]\d{7}|\d{8})[A-Z]$/.test(a))return !b.includes(a);
+ if(id==='customer_email'&&!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(a))return !b.includes(a);
+ return true;
+}
+function apply(s,customer,before,selected=false,rows=[]){
+ const conflicting=identity.some(id=>conflicts(id,value(id),customer[id]));
+ if(conflicting&&!selected){
+  suggest(s,rows,'Los datos escritos apuntan a otra ficha. Selecciona el cliente para confirmar.');
+  return;
+ }
  const allowed=isBike()?basic.filter(id=>id!=='customer_birth_date'):[...basic,...license];
  for(const id of allowed){
-  const e=inputField(id),v=e&&display(id,e,customer[id]);
-  if(!v||s.dirty.has(id)||e.value!==before[id]||hasExisting(id,e.value))continue;
+  const e=inputField(id);if(!e||e.value!==before[id])continue;
+  const v=display(id,e,customer[id]);
+  const entered=hasExisting(id,e.value);
+  const same=entered&&identity.includes(id)&&identityKey(id,e.value)===identityKey(id,v);
+  if(same||(!v&&!(selected&&conflicting)))continue;
+  const partial=entered&&identity.includes(id)&&!conflicts(id,e.value,v);
+  if(!selected&&!partial&&(entered||s.dirty.has(id)))continue;
   const previous=e.value;
   setField(id,v);
-  if(e.value!==previous)s.managed.set(id,{previous,written:e.value,key:identityKey(id,e.value)});
+  if(e.value!==previous){
+   s.dirty.delete(id);
+   s.managed.set(id,{previous,written:e.value});
+  }
  }
- if(!isBike()&&(clean(customer.customer_address)||customer.customer_address_parts)&&
-    address.every(id=>!s.dirty.has(id)&&!value(id)&&value(id)===before[id])){
+ if(!isBike()&&(clean(customer.customer_address)||customer.customer_address_parts||(selected&&conflicting))&&
+    address.every(id=>value(id)===before[id]&&(selected||(!s.dirty.has(id)&&!value(id))))){
   const previous=addressSnapshot(),previousParts=window.LariosAddress?.read?.();
   setAddress(customer.customer_address_parts,clean(customer.customer_address));
   const written=addressSnapshot();
-  if(written.some((v,i)=>v!==previous[i]))s.address={previous,previousParts,written};
+  if(written.some((v,i)=>v!==previous[i])){
+   for(const id of address)s.dirty.delete(id);
+   s.address={previous,previousParts,written};
+  }
  }
- s.profile={keys:Object.fromEntries(identity.map(id=>[id,identityKey(id,customer[id])])),doc:savedDoc};
- status(s,customer.expired_license&&!isBike()?'Cliente encontrado. El permiso anterior está caducado; introduce el vigente.':
+ s.profile=Object.fromEntries(identity.map(id=>[id,identityKey(id,value(id))]));
+ clearSuggestions();
+ status(s,customer.expired_license&&!isBike()?'Cliente encontrado. El permiso anterior está caducado. Introduce el vigente.':
    (s.managed.size||s.address?'Datos del cliente completados.':'Cliente encontrado. Se mantienen los datos ya escritos.'));
 }
 function cancel(s){clearTimeout(s.timer);s.timer=null;serial++;}
-function schedule(s){
+function snapshot(){return Object.fromEntries([...fields].map(id=>[id,value(id)]))}
+async function request(s,args){
+ return api('rpc/app_search_reservation_customers',{method:'POST',
+  body:JSON.stringify({p_contract_id:s.contractId,...args})});
+}
+async function select(s,id,button){
+ if(!active(s)||!id||!button.isConnected)return;
  cancel(s);
- if(!active(s)||!ids())return;
+ const mark=serial,before=snapshot();
+ for(const choice of button.parentElement.children)choice.disabled=true;
+ status(s,'Cargando ficha…');
+ try{
+  const reply=await request(s,{p_customer_id:id});
+  if(!active(s)||mark!==serial)return;
+  if(reply?.status==='match'&&reply.customer){
+   apply(s,reply.customer,before,true);
+   inputField(s.lookupId)?.focus();
+  }else{
+   clearSuggestions();
+   status(s,'La ficha ya no está disponible.');
+  }
+ }catch{
+  if(!active(s)||mark!==serial||!button.isConnected)return;
+  for(const choice of button.parentElement.children)choice.disabled=false;
+  status(s,'No se ha podido abrir la ficha. Pulsa de nuevo para reintentar.');
+ }
+}
+function schedule(s,id){
+ cancel(s);
+ clearSuggestions();
+ const query=lookup(id);
+ if(!active(s)||!query||typeof api!=='function')return;
+ s.lookupId=id;
  const mark=serial;
  s.timer=setTimeout(async()=>{
   if(!active(s)||mark!==serial)return;
-  const q=ids();if(!q)return;
-  if(s.profile)return;
-  const before=Object.fromEntries([...fields].map(id=>[id,value(id)]));
+  const before=snapshot();
   try{
-   if(typeof api!=='function')return;
-   const reply=await api('rpc/app_find_returning_customer',{method:'POST',
-     body:JSON.stringify({p_contract_id:s.contractId,p_phone:q.phone||null,p_email:q.email||null,p_name:q.name||null})});
-   if(!active(s)||mark!==serial||ids()?.token!==q.token)return;
-   if(reply?.status==='match'&&reply.customer&&typeof reply.customer==='object')apply(s,reply.customer,before);
-   else if(reply?.status==='ambiguous')status(s,'Hay varias coincidencias. Añade el teléfono o email completo.');
-   else if(reply?.status==='conflict')status(s,'Los datos no coinciden con la misma ficha. Revisa antes de continuar.');
+   const reply=await request(s,query);
+   if(!active(s)||mark!==serial||lookup(id)?.p_query!==query.p_query)return;
+   if(reply?.status==='match'&&reply.customer)apply(s,reply.customer,before,false,reply.customers);
+   else if(reply?.status==='suggestions')suggest(s,reply.customers);
    else status(s,'');
   }catch{if(active(s)&&mark===serial)status(s,'No se ha podido buscar la ficha. Puedes seguir rellenando la reserva.');}
  },delay);
@@ -145,34 +237,49 @@ function onedit(e){
  const managed=s.managed.get(id);
  if(managed&&managed.written===value(id))return;
  s.dirty.add(id);s.managed.delete(id);
- if(identity.includes(id)||id===documentId){
-  if(s.profile){
-   const changed=id===documentId?docKey(value(id))!==s.profile.doc:
-      identityKey(id,value(id))!==s.profile.keys[id];
-   if(!changed)return;
-   restoreAutoFields(s,id);
-  }
-  status(s,'');schedule(s);
+ if(!identity.includes(id))return;
+ const entered=value(id);
+ if(s.lastLookup?.id===id&&s.lastLookup.entered===entered)return;
+ s.lastLookup={id,entered};
+ if(s.profile){
+  if(identityKey(id,value(id))===s.profile[id])return;
+  restoreAutoFields(s,id);
  }
+ status(s,'');schedule(s,id);
 }
+function initialLookup(s){
+ if(current!==s||s.profile)return;
+ const id=['customer_document','customer_phone','customer_email','customer_name'].find(id=>lookup(id));
+ if(id)schedule(s,id);
+}
+document.addEventListener('keydown',e=>{
+ if(!current||!active(current))return;
+ const list=$('lrReturningCustomerChoices');
+ if(e.key==='Escape'&&(e.target?.id===current.lookupId||list?.contains(e.target))){
+  cancel(current);clearSuggestions();status(current,'');
+ }else if(e.key==='ArrowDown'&&e.target?.id===current.lookupId&&list&&!list.hidden){
+  e.preventDefault();list.querySelector('button:not([disabled])')?.focus();
+ }
+});
 document.addEventListener('input',onedit);
 document.addEventListener('change',onedit);
 document.addEventListener('compositionend',onedit);
 document.addEventListener('larios:reservation-opened',e=>{
  const id=String(e.detail?.id||e.detail?.record?.id||''), form=$('reservationForm');
  if(!form||!id||e.detail?.record?.status!=='draft'){
-  if(current){cancel(current);const n=$('lrReturningCustomerStatus');if(n){n.textContent='';n.hidden=true}}
+  if(current){cancel(current);clearSuggestions();const n=$('lrReturningCustomerStatus');if(n){n.textContent='';n.hidden=true}}
   current=null;return;
  }
  if(current?.contractId===id&&current.form===form){
-  if(!current.profile)queueMicrotask(()=>{if(current?.contractId===id)schedule(current)});
+  const s=current;queueMicrotask(()=>initialLookup(s));
   return;
  }
  if(current)cancel(current);
+ clearSuggestions();
  const s={contractId:id,form,dirty:new Set(),managed:new Map(),address:null,profile:null,timer:null};
  current=s;
  const n=$('lrReturningCustomerStatus');if(n){n.textContent='';n.hidden=true}
  // Scanner and address modules hydrate synchronously during the same event.
- queueMicrotask(()=>{if(current===s)schedule(s)});
+ queueMicrotask(()=>initialLookup(s));
 });
 })();

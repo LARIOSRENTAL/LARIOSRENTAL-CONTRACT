@@ -3,6 +3,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const { PGlite } = require(process.env.PGLITE_PATH || '@electric-sql/pglite');
 const ddl=fs.readFileSync(path.resolve(__dirname,'../supabase/migrations/20261205170000_returning_customer_exact_lookup.sql'),'utf8');
+const searchDdl=fs.readFileSync(path.resolve(__dirname,'../supabase/migrations/20261222065529_reservation_customer_search.sql'),'utf8');
 const uuid=n=>'20000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const person=(id,full_name,document,phone,email,other={})=>({id:uuid(id),full_name,document_number:document,phone,email,...other});
 (async()=>{
@@ -24,7 +25,7 @@ const person=(id,full_name,document,phone,email,other={})=>({id:uuid(id),full_na
   create table public.contracts(id uuid primary key,customer_id uuid,main_driver_id uuid,
     status text,delivery_date date,created_at timestamptz,app_payload jsonb);
   create table public.drivers(id uuid primary key,customer_id uuid,full_name text,is_main_driver boolean,
-    licence_number text,licence_country text,issue_date date,expiry_date date);
+    licence_number text,licence_country text,issue_date date,expiry_date date,updated_at timestamptz default now());
   alter table public.customers enable row level security;
   alter table public.contracts enable row level security;
   alter table public.drivers enable row level security;
@@ -43,8 +44,9 @@ const person=(id,full_name,document,phone,email,other={})=>({id:uuid(id),full_na
   const onlyFuture=person(50,'Futuro Cliente','FUTU123456','644567890','future@example.invalid');
   const onlyCancelled=person(60,'Cancelado Cliente','CANC123456','655678901','cancelled@example.invalid');
   const placeholder=person(70,'Pendiente Larios Rental','TEMP123456','666789012','placeholder@example.invalid');
+  const sharedPhone=person(80,'Otro Teléfono','OTHE123456','0034 611234567','otro@example.invalid');
   const cols=['id','full_name','document_number','document_type','nationality','birth_date','address','city','postal_code','phone','email','updated_at'];
-  for(const x of [a,same,twin,onlyDraft,shared,onlyFuture,onlyCancelled,placeholder])
+  for(const x of [a,same,twin,onlyDraft,shared,onlyFuture,onlyCancelled,placeholder,sharedPhone])
    await db.query('insert into public.customers('+cols.join(',')+') values('+cols.map((_,i)=>'$'+(i+1)).join(',')+')',cols.map(k=>x[k]??null));
   for(const [r,personId,status,offset,driver,payload] of [
    [100,30,'draft',2,null,{}],[101,10,'returned',-35,260,{customer_address:a.address,customer_address_parts:{street:'Camino de Prueba',number:'15',city:'Modelo',postal_code:'29000',card_number:'NOT RETURNED'}}],
@@ -52,8 +54,9 @@ const person=(id,full_name,document,phone,email,other={})=>({id:uuid(id),full_na
    [105,50,'confirmed',30,null,{}],[106,60,'cancelled',-3,null,{}],[107,70,'returned',-1,null,{}]
   ])await db.query('insert into public.contracts values($1,$2,$3,$4,current_date+$5::integer, now() - interval \'90 days\', $6::jsonb)',
    [uuid(r),uuid(personId),driver?uuid(driver):null,status,offset,JSON.stringify(payload)]);
-  await db.query("insert into public.drivers values($1,$2,'José de Prueba',true,'ACTUAL999','España',current_date-700,current_date+700),($3,$4,'Jose de Prueba',true,'EXPIRED777','España',current_date-900,current_date-1)",[uuid(260),uuid(10),uuid(261),uuid(20)]);
+  await db.query("insert into public.drivers(id,customer_id,full_name,is_main_driver,licence_number,licence_country,issue_date,expiry_date) values($1,$2,'José de Prueba',true,'ACTUAL999','España',current_date-700,current_date+700),($3,$4,'Jose de Prueba',true,'EXPIRED777','España',current_date-900,current_date-1)",[uuid(260),uuid(10),uuid(261),uuid(20)]);
   await db.exec(ddl);
+  await db.exec(searchDdl);
   await db.exec("set role authenticated; set app.fixture_uid='"+uuid(1)+"'; set app.fixture_role='employee';");
   const f=async (p=null,e=null,n=null,id=100)=>(await db.query('select public.app_find_returning_customer($1,$2,$3,$4) as result',
      [uuid(id),p,e,n])).rows[0].result;
@@ -81,10 +84,33 @@ const person=(id,full_name,document,phone,email,other={})=>({id:uuid(id),full_na
   assert.equal((await f('600123456',null,null,99999)).status,'none','unknown drafts not targets');
   assert.equal((await f('60012')).status,'none','no lookup from short fragment');
   assert.equal((await f(null,null,'José')).status,'none','no lookup from partial name');
+  const search=async (field,query,selected=null,contract=100)=>(await db.query(
+   'select public.app_search_reservation_customers($1,$2,$3,$4) as result',
+   [uuid(contract),field,query,selected])).rows[0].result;
+  const byName=await search('name','de pru Jose\u0301');
+  assert.equal(byName.status,'suggestions');
+  assert.deepEqual(byName.customers.map(c=>c.id),[a.id,twin.id]);
+  assert.equal(byName.customers[0].phone_tail,'3456');
+  assert.equal(byName.customers[0].masked_email,'u…@example.invalid');
+  assert.equal(byName.customers[0].customer_address,undefined);
+  assert.equal((await search(null,null,a.id)).customer.driving_license,'ACTUAL999');
+  assert.equal((await search(null,null,twin.id)).customer.expired_license,true);
+  assert.equal((await search('document','prob-123 456')).customer.customer_id,a.id);
+  assert.equal((await search('document','prob-123')).status,'suggestions');
+  assert.equal((await search('phone','60012')).status,'suggestions');
+  for(const phone of ['600123456','0034 600 123 456','34600123456']){
+   assert.equal((await search('phone',phone)).customer.customer_id,a.id);
+  }
+  assert.equal((await search('phone','611234567')).status,'suggestions');
+  assert.equal((await search('email','otro@example.invalid')).customer.customer_id,sharedPhone.id);
+  assert.equal((await search(null,null,placeholder.id)).status,'none');
+  assert.equal((await search('name','José',null,101)).status,'none');
   await db.exec("set app.fixture_role='visitor'");
   await assert.rejects(()=>f('600123456'),e=>e.code==='42501');
+  await assert.rejects(()=>search('name','José'),e=>e.code==='42501');
   await db.exec("reset role; set role anon");
   await assert.rejects(()=>f('600123456'),e=>e.code==='42501');
-  console.log('PASS: PostgreSQL migration, employee RLS, exact phone/email/name, safe normalization, duplicate identity, conflict, eligible history, and protected anonymous invocation.');
+  await assert.rejects(()=>search('name','José'),e=>e.code==='42501');
+  console.log('PASS: PostgreSQL migration, employee RLS, exact phone/email/name/document, masked partial suggestions, explicit selection, safe normalization, duplicate identity, conflict, eligible history, and protected anonymous invocation.');
  }finally{await db.close()}
 })().catch(err=>{console.error(err);process.exitCode=1;});
