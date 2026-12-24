@@ -27,7 +27,9 @@ const truth=x=>x===true||String(x).toLowerCase()==='true'||String(x)==='1';
 function recordData(record){return {...(record?.app_payload||{}),...(record||{})}}
 function protectedTariff(record){
  const r=recordData(record),source=String(r.source||'').toLowerCase(),priceSource=String(r.price_source||'').toLowerCase();
- return !!(r.status&&r.status!=='draft')||truth(r.renthub_created_from_web)||['renthub_web_email','renthub_website','web_booking'].includes(source)||
+ // Do not retroactively change old agreed bookings on merely opening them.
+ const bookedBeforeRule=Date.parse(r.created_at||'')<Date.parse('2026-12-23T13:26:00Z')&&Number(r.rental_price||r.rental_total||r.total)>0&&!r.hotel_christmas_94&&!truth(r.tariff94);
+ return bookedBeforeRule||!!(r.status&&r.status!=='draft')||truth(r.renthub_created_from_web)||['renthub_web_email','renthub_website','web_booking'].includes(source)||
   ['paid','pagado'].includes(String(r.payment_status||'').toLowerCase())||truth(r.rental_price_manual)||
   !!r.verified_quote_discounted_price||/^group_[a-z]_tariff$/.test(priceSource)||
   (priceSource==='explicit'&&!r.hotel_christmas_94);

@@ -28,6 +28,8 @@ eq(fn.holidaySelection({status:'draft',price_source:'group_b_tariff'},'A','2026-
 eq(fn.holidaySelection({status:'draft',payment_status:'paid'},'A','2026-12-24',true),null);
 eq(fn.holidaySelection({status:'confirmed'},'A','2026-12-24',true),null);
 eq(fn.holidaySelection({status:'draft',rental_price_manual:true},'A','2026-12-24',true),null);
+eq(fn.holidaySelection({status:'draft',created_at:'2026-11-25T09:00:00Z',price_source:'base_tariff',rental_price:99},'C','2027-01-02',true),null);
+eq(fn.holidaySelection({status:'draft',created_at:'2026-12-24T11:00:00Z',price_source:'base_tariff',rental_price:78},'A','2026-12-24',true),true);
 eq(fn.holidaySelection({status:'draft',price_source:'explicit',hotel_christmas_94:{}},'A','2026-12-24',true),true);
 (async()=>{
  eq(api.manage(),true);eq(el.tariff94.checked,true);eq(el.rental_price.value,'94.00');
